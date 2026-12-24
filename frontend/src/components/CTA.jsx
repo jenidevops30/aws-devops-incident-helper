@@ -5,7 +5,7 @@ export default function CTA({ onLaunch }) {
         <div className="cta-ambient-glow" aria-hidden="true"></div>
         <h2 className="cta-title">Ready to troubleshoot your AWS incident?</h2>
         <p className="cta-desc">
-          Cut mean time to resolution (MTTR) by up to 75% with automated AI diagnostics and instant remediation scripts.
+          Use AI-assisted analysis to organise incident evidence, explore likely causes, and prepare diagnostic guidance for engineer review.
         </p>
         <button 
           className="btn btn-lg hero-btn-primary cta-btn"
