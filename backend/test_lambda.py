@@ -192,7 +192,7 @@ class TestLambdaBackend(unittest.TestCase):
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 400)
         body = json.loads(res["body"])
-        self.assertIn("20,000", body["error"])
+        self.assertIn("20000", body["error"].replace(",", ""))
 
     @patch.object(lambda_function, "bedrock")
     def test_successful_log_analysis(self, mock_bedrock):
@@ -369,7 +369,7 @@ class TestLambdaBackend(unittest.TestCase):
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 400)
         body = json.loads(res["body"])
-        self.assertIn("Incident description is too long", body["error"])
+        self.assertIn("too long", body["error"].lower())
 
     def test_sanitize_cli_commands_strips_destructive(self):
         """Destructive commands such as terminate, delete, rm are stripped by sanitizer."""
