@@ -20,7 +20,7 @@ export default function Hero({ onLaunch }) {
           </div>
 
           <p className="hero-description">
-            Leveraging advanced generative AI to diagnose infrastructure errors, pinpoint root causes, and output precise remediation scripts in seconds.
+            Uses generative AI to analyse supplied incident details and log excerpts, suggest likely causes and verification steps, and prepare read-only diagnostic commands for operator review.
           </p>
 
           <div className="hero-cta-group">
