@@ -9,14 +9,14 @@ export default function HowItWorks() {
     {
       number: '02',
       title: 'AI Analyzes the Issue',
-      desc: 'Amazon Bedrock Nova 2 Lite correlates logs against vast AWS infrastructure patterns to isolate root anomalies.',
+      desc: 'Amazon Bedrock Nova Lite analyses the incident details and log excerpts supplied by the operator, then suggests likely causes and checks.',
       tag: 'Amazon Bedrock',
     },
     {
       number: '03',
       title: 'Get Actionable Guidance',
-      desc: 'Receive ranked causes, verification steps, deep remediation guides, and ready-to-run AWS CLI scripts.',
-      tag: 'Instant Remediation',
+      desc: 'Review likely causes, recommended verification steps, remediation guidance, and read-only AWS CLI command suggestions.',
+      tag: 'Operator-reviewed guidance',
     },
   ];
 
