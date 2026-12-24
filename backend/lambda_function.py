@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import boto3
 
 REGION = os.environ.get('AWS_REGION', 'ap-south-1')
@@ -20,7 +21,7 @@ def build_prompt(incident):
     return f'''You are an AWS DevOps troubleshooting assistant.
 Analyze the incident provided by the user. Return ONLY valid JSON with exactly these fields:
 {{"severity":"LOW|MEDIUM|HIGH|CRITICAL","summary":"Short explanation","likely_causes":["cause 1"],"recommended_checks":["check 1"],"troubleshooting_steps":["step 1"],"remediation":["remediation 1"],"aws_commands":["read-only command 1"]}}
-Rules: never claim AWS account access; do not claim CloudWatch inspection unless logs were supplied; do not invent resources; keep commands read-only.
+Rules: never claim AWS account access; do not claim CloudWatch inspection unless logs were supplied; do not invent resources. Keep diagnostic commands strictly read-only. Separate diagnostic checks from remediation recommendations. Remediation is advisory only and always requires explicit operator review and approval; never imply that changes were executed.
 Incident:\n{incident}'''
 
 
@@ -108,21 +109,75 @@ RUNBOOK / TROUBLESHOOTING CONTEXT:\n{runbook}
 '''
 
 
+READ_ONLY_OPERATION_PREFIXES = (
+    'describe-', 'get-', 'list-', 'head-', 'lookup-', 'filter-', 'tail'
+)
+READ_ONLY_EXACT_OPERATIONS = {'ls', 'wait'}  # AWS CLI read-only listing / state waiters
+
+
+def is_read_only_aws_command(command):
+    """Accept only a single AWS CLI read-only operation with complete flag values."""
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if any(token in command for token in (';', '|', '&', '`', '$(', '\\n', '\\r')):
+        return False
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return False
+    if len(parts) < 3 or parts[0] != 'aws':
+        return False
+    service, operation = parts[1], parts[2]
+    if not service.replace('-', '').isalnum():
+        return False
+    if operation not in READ_ONLY_EXACT_OPERATIONS and not operation.startswith(READ_ONLY_OPERATION_PREFIXES):
+        return False
+
+    seen_flags = set()
+    boolean_flags = {'--no-cli-pager', '--no-paginate', '--debug'}
+    index = 3
+    while index < len(parts):
+        token = parts[index]
+        if token.startswith('--'):
+            flag = token.split('=', 1)[0]
+            if flag in seen_flags:
+                return False
+            seen_flags.add(flag)
+            if '=' in token:
+                if not token.split('=', 1)[1]:
+                    return False
+            elif flag not in boolean_flags:
+                if index + 1 >= len(parts) or parts[index + 1].startswith('--'):
+                    return False
+                index += 1
+        elif token.startswith('-'):
+            return False
+        index += 1
+    return True
+
+
 def sanitize_cli_commands(commands):
     safe = []
     if not isinstance(commands, list):
         return safe
     for item in commands:
         command = item.get('command', '') if isinstance(item, dict) else item if isinstance(item, str) else ''
-        if not isinstance(command, str) or not command.strip():
-            continue
-        if any(keyword in command.lower() for keyword in DESTRUCTIVE_COMMAND_KEYWORDS):
+        if not is_read_only_aws_command(command):
             continue
         if isinstance(item, dict):
-            cleaned = dict(item)
-            cleaned['risk'] = 'READ_ONLY'
+            cleaned = {
+                'command': command.strip(),
+                'description': item.get('description', 'Read-only diagnostic check'),
+                'purpose': item.get('purpose', 'Collects diagnostic evidence'),
+                'risk': 'READ_ONLY'
+            }
         else:
-            cleaned = {'command': command, 'description': 'Diagnostic check', 'purpose': 'Inspects AWS resource state', 'risk': 'READ_ONLY'}
+            cleaned = {
+                'command': command.strip(),
+                'description': 'Read-only diagnostic check',
+                'purpose': 'Collects diagnostic evidence',
+                'risk': 'READ_ONLY'
+            }
         safe.append(cleaned)
     return safe
 
@@ -132,13 +187,28 @@ def sanitize_runbook_commands(commands):
 
 
 def sanitize_correlation_commands(commands):
-    safe = []
-    for item in sanitize_cli_commands(commands):
-        if not item['command'].lstrip().startswith('aws '):
-            continue
-        safe.append({'command': item['command'], 'description': item.get('description', 'Diagnostic check'), 'purpose': item.get('purpose', 'Collects diagnostic evidence'), 'risk': 'READ_ONLY'})
-    return safe
+    return sanitize_cli_commands(commands)
 
+
+def validate_model_response(action, result):
+    """Reject malformed model payloads before returning them to the client."""
+    if not isinstance(result, dict):
+        return False
+    schemas = {
+        'analyze_logs': {'severity': str, 'summary': str, 'error_pattern': str, 'evidence': list, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list, 'prevention': list},
+        'generate_cli': {'service': str, 'summary': str, 'commands': list},
+        'generate_runbook': {'runbook_title': str, 'incident_overview': str, 'severity': str, 'impact': str, 'symptoms': list, 'initial_triage': list, 'evidence_to_collect': list, 'diagnostic_commands': list, 'likely_root_causes': list, 'troubleshooting_procedure': list, 'remediation': list, 'verification': list, 'rollback_considerations': list, 'prevention': list, 'post_incident_checklist': list},
+        'generate_incident_report': {'incident_overview': dict, 'executive_summary': str, 'impact': list, 'symptoms': list, 'evidence': list, 'root_cause': dict, 'troubleshooting': list, 'diagnostic_commands': list, 'remediation': dict, 'verification': list, 'rollback': list, 'prevention': list, 'post_incident_checklist': list},
+        'generate_incident_correlation': {'summary': str, 'severity': str, 'evidence_relationships': list, 'confirmed_findings': list, 'probable_findings': list, 'possible_findings': list, 'unknowns': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'safe_cli_commands': list, 'next_actions': list},
+        'default': {'severity': str, 'summary': str, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list}
+    }
+    schema = schemas.get(action, schemas['default'])
+    for key, expected_type in schema.items():
+        if key not in result or not isinstance(result[key], expected_type):
+            return False
+    if 'severity' in result and result['severity'] not in {'LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
+        return False
+    return True
 
 def is_options_request(event):
     return isinstance(event, dict) and (event.get('httpMethod') == 'OPTIONS' or event.get('requestContext', {}).get('http', {}).get('method') == 'OPTIONS')
@@ -241,6 +311,9 @@ def lambda_handler(event, context):
 
         print(f'Executing {action or "incident"}: payload_length={len(prompt)} chars')
         result = call_bedrock(prompt, max_tokens)
+        if not validate_model_response(action, result):
+            print(f'Model response schema validation failed for action: {action or "incident"}')
+            return response(502, {'error': 'The analysis service returned an invalid response. Please retry.'})
 
         if action == 'analyze_logs':
             result['aws_commands'] = sanitize_cli_commands(result.get('aws_commands', []))
@@ -255,6 +328,8 @@ def lambda_handler(event, context):
         else:
             result['aws_commands'] = sanitize_cli_commands(result.get('aws_commands', []))
 
+        result['remediation_requires_operator_approval'] = True
+        result['diagnostic_safety_note'] = 'Diagnostic commands are read-only suggestions. Review all output. Remediation recommendations are advisory and require explicit operator approval; no changes are executed by this service.'
         return response(200, result)
     except ValueError as exc:
         return response(400, {'error': str(exc)})
