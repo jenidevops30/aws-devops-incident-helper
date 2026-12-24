@@ -8,27 +8,27 @@ export default function Features() {
     {
       icon: 'psychology',
       title: 'Likely Causes',
-      desc: 'Pinpoint precise infrastructure misconfigurations, IAM permission gaps, or resource bottlenecks.',
+      desc: 'Suggest plausible infrastructure misconfigurations, IAM permission gaps, or resource bottlenecks for an engineer to verify.',
     },
     {
       icon: 'checklist',
       title: 'Recommended Checks',
-      desc: 'Step-by-step diagnostic procedures prioritized by statistical likelihood of resolution.',
+      desc: 'Practical diagnostic checks to help engineers gather evidence and narrow the fault domain.',
     },
     {
       icon: 'build',
       title: 'Remediation Guidance',
-      desc: 'Actionable advice to permanently fix issues and update Terraform, CDK, or IAM definitions.',
+      desc: 'Review-first remediation recommendations to assess after the underlying cause has been verified.',
     },
     {
       icon: 'terminal',
       title: 'AWS CLI Commands',
-      desc: 'Copy-ready AWS CLI commands with pre-filled parameters for immediate terminal execution.',
+      desc: 'Read-only AWS CLI diagnostic suggestions with placeholders or supplied resource details. Review before running.',
     },
     {
       icon: 'speed',
-      title: 'Instant AI Diagnostics',
-      desc: 'Sub-second automated incident triage powered by Amazon Bedrock Nova 2 Lite.',
+      title: 'AI-Assisted Diagnostics',
+      desc: 'Structured incident guidance powered by Amazon Bedrock Nova Lite. Response time depends on input, model and service conditions.',
     },
   ];
 
