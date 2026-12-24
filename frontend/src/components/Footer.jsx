@@ -52,7 +52,7 @@ export default function Footer() {
 
         <div className="footer-bottom">
           <span>&copy; {new Date().getFullYear()} AWS DevOps Incident Helper. All rights reserved.</span>
-          <span>AWS Weekend Deployment Challenge • Serverless & Bedrock Nova 2 Lite</span>
+          <span>AWS Weekend Deployment Challenge • Serverless & Amazon Bedrock Nova Lite</span>
         </div>
       </div>
     </footer>
