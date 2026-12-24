@@ -123,7 +123,7 @@ def is_read_only_aws_command(command):
     """Accept only a single AWS CLI read-only operation with complete flag values."""
     if not isinstance(command, str) or not command.strip():
         return False
-    if any(token in command for token in (';', '|', '&', '`', '$(', '\\n', '\\r')):
+    if any(token in command for token in (';', '|', '&', '\`', '$(', '\n', '\r')):
         return False
     try:
         parts = shlex.split(command)
