@@ -15,23 +15,23 @@ export default function Architecture() {
     {
       icon: 'data_object',
       title: 'AWS Lambda',
-      desc: 'Python 3.12 Runtime',
+      desc: 'Python 3.11 (documented runtime)',
       badge: 'Compute Engine',
     },
     {
       icon: 'psychology',
       title: 'Amazon Bedrock',
-      desc: 'Nova 2 Lite Foundation Model',
+      desc: 'Nova Lite (APAC inference profile)',
       badge: 'Generative AI',
     },
   ];
 
   const highlights = [
-    'Sub-second cold starts',
-    'IAM role least privilege',
-    'Encrypted payload streams',
-    'Auto-scaling on demand',
-    'Zero servers to maintain',
+    'IAM role-based permissions',
+    'Managed serverless compute',
+    'Browser-side incident history',
+    'Operator-reviewed diagnostics',
+    'No server fleet to maintain',
   ];
 
   return (
@@ -41,7 +41,7 @@ export default function Architecture() {
           <span className="section-eyebrow">SYSTEM DESIGN</span>
           <h2 className="section-title">Built with AWS</h2>
           <p className="section-subtitle">
-            Serverless, highly scalable, and secure cloud architecture.
+            A serverless request flow using managed AWS services.
           </p>
         </div>
 
@@ -75,7 +75,7 @@ export default function Architecture() {
             <span className="arch-side-badge">SERVERLESS ADVANTAGE</span>
             <h3>Zero Infrastructure Management</h3>
             <p className="arch-side-desc">
-              Built entirely on AWS serverless primitives, ensuring automatic scaling during peak incident hours, pay-per-request pricing, and enterprise-grade security compliance.
+              The documented design uses managed serverless services and role-based permissions. Actual scaling behaviour, security posture and compliance require environment-specific validation.
             </p>
             <ul className="arch-check-list">
               {highlights.map((item, idx) => (
