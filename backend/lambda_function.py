@@ -138,7 +138,7 @@ def is_read_only_aws_command(command):
         return False
 
     seen_flags = set()
-    boolean_flags = {'--no-cli-pager', '--no-paginate', '--debug'}
+    boolean_flags = {'--no-cli-pager', '--no-paginate', '--debug', '--descending'}
     index = 3
     while index < len(parts):
         token = parts[index]
@@ -326,6 +326,7 @@ def lambda_handler(event, context):
             result['aws_commands'] = sanitize_cli_commands(result.get('aws_commands', []))
         elif action == 'generate_cli':
             result['commands'] = sanitize_cli_commands(result.get('commands', []))
+            result['safety_note'] = 'Diagnostic commands are read-only suggestions. Review all commands before execution.'
         elif action == 'generate_runbook':
             result['diagnostic_commands'] = sanitize_runbook_commands(result.get('diagnostic_commands', []))
         elif action == 'generate_incident_report':
