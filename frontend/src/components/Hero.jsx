@@ -71,7 +71,7 @@ export default function Hero({ onLaunch }) {
                 <span className="hero-visual-dot yellow"></span>
                 <span className="hero-visual-dot green"></span>
               </div>
-              <span className="hero-visual-badge">Incident Analysis v2.4</span>
+              <span className="hero-visual-badge">Illustrative analysis example</span>
             </div>
 
             <div className="hero-visual-body">
@@ -83,17 +83,17 @@ export default function Hero({ onLaunch }) {
               <div className="hero-visual-results">
                 <div className="hero-visual-severity-row">
                   <span className="hero-visual-severity-label">SEVERITY: HIGH</span>
-                  <span className="hero-visual-confidence-badge">Confidence: 98%</span>
+                  <span className="hero-visual-confidence-badge">Example only · not a measured score</span>
                 </div>
 
                 <div className="hero-visual-sections">
                   <div className="hero-visual-section-item">
                     <div className="hero-visual-section-title">
                       <span className="material-symbols-outlined" style={{ fontSize: '16px', color: 'var(--primary)' }}>psychology</span>
-                      <span>Primary Root Cause</span>
+                      <span>Possible cause (example)</span>
                     </div>
                     <p className="hero-visual-section-desc">
-                      API Gateway timeout limit (29s) reached before Lambda execution completed due to unoptimized database connection pooling.
+                      An upstream timeout is one possibility. Confirm it using request timing, API Gateway metrics and the supplied application logs.
                     </p>
                   </div>
 
@@ -103,7 +103,7 @@ export default function Hero({ onLaunch }) {
                       <span>Runbook Command:</span>
                     </div>
                     <div className="hero-visual-code">
-                      aws lambda update-function-configuration --timeout 60
+                      aws lambda get-function-configuration --function-name <function-name>
                     </div>
                   </div>
                 </div>
