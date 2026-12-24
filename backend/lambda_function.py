@@ -3,6 +3,10 @@ import os
 import shlex
 import boto3
 
+class ModelResponseError(Exception):
+    pass
+
+
 REGION = os.environ.get('AWS_REGION', 'ap-south-1')
 MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'apac.amazon.nova-lite-v1:0')
 bedrock = boto3.client('bedrock-runtime', region_name=REGION)
@@ -240,7 +244,10 @@ def response(status_code, body):
 
 def call_bedrock(prompt, max_tokens):
     result = bedrock.converse(modelId=MODEL_ID, messages=[{'role': 'user', 'content': [{'text': prompt}]}], inferenceConfig={'maxTokens': max_tokens, 'temperature': 0.2})
-    return extract_json(result['output']['message']['content'][0]['text'])
+    try:
+        return extract_json(result['output']['message']['content'][0]['text'])
+    except (json.JSONDecodeError, TypeError, AttributeError) as exc:
+        raise ModelResponseError('Bedrock returned an invalid JSON response.') from exc
 
 
 def require_string(body, key, required=False, max_length=None, default=''):
@@ -331,6 +338,8 @@ def lambda_handler(event, context):
         result['remediation_requires_operator_approval'] = True
         result['diagnostic_safety_note'] = 'Diagnostic commands are read-only suggestions. Review all output. Remediation recommendations are advisory and require explicit operator approval; no changes are executed by this service.'
         return response(200, result)
+    except ModelResponseError as exc:
+        return response(502, {'error': str(exc)})
     except ValueError as exc:
         return response(400, {'error': str(exc)})
     except Exception as exc:
