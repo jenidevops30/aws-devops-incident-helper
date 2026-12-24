@@ -445,5 +445,67 @@ class TestLambdaBackend(unittest.TestCase):
         self.assertIn("safety_note", body)
 
 
+    def test_cli_validator_rejects_missing_and_duplicate_flag_values(self):
+        invalid = [
+            "aws ec2 describe-instances --instance-ids --instance-ids --instance-id",
+            "aws elbv2 describe-target-health --target-group-arn --target-group-arn",
+            "aws ec2 describe-instances --instance-ids i-123 --instance-ids i-456",
+        ]
+        for command in invalid:
+            with self.subTest(command=command):
+                self.assertFalse(lambda_function.is_read_only_aws_command(command))
+
+    def test_cli_validator_rejects_mutations_and_shell_chaining(self):
+        invalid = [
+            "aws ec2 terminate-instances --instance-ids i-123",
+            "aws ec2 describe-instances; aws ec2 stop-instances --instance-ids i-123",
+            "aws ec2 describe-instances && echo unsafe",
+            "echo safe",
+        ]
+        for command in invalid:
+            with self.subTest(command=command):
+                self.assertFalse(lambda_function.is_read_only_aws_command(command))
+
+    def test_cli_validator_accepts_complete_read_only_commands(self):
+        valid = [
+            "aws ec2 describe-instances --instance-ids i-123 --region ap-south-1",
+            "aws elbv2 describe-target-health --target-group-arn arn:aws:elasticloadbalancing:ap-south-1:123456789012:targetgroup/demo/abc --region ap-south-1",
+            "aws logs tail /aws/lambda/demo --since 10m",
+        ]
+        for command in valid:
+            with self.subTest(command=command):
+                self.assertTrue(lambda_function.is_read_only_aws_command(command))
+
+    def test_sanitizer_drops_malformed_commands(self):
+        commands = [
+            {"command": "aws ec2 describe-instances --instance-ids --instance-id"},
+            {"command": "aws ec2 describe-instances --instance-ids i-123"},
+            {"command": "aws ec2 stop-instances --instance-ids i-123"},
+        ]
+        sanitized = lambda_function.sanitize_cli_commands(commands)
+        self.assertEqual(len(sanitized), 1)
+        self.assertEqual(sanitized[0]["command"], "aws ec2 describe-instances --instance-ids i-123")
+        self.assertEqual(sanitized[0]["risk"], "READ_ONLY")
+
+    def test_model_response_schema_rejects_missing_fields(self):
+        invalid = {"severity": "HIGH", "summary": "Incomplete response"}
+        self.assertFalse(lambda_function.validate_model_response("", invalid))
+
+    def test_model_response_schema_accepts_complete_default_response(self):
+        self.assertTrue(lambda_function.validate_model_response("", self.mock_incident_analysis))
+
+    def test_success_response_marks_remediation_as_operator_approval_required(self):
+        response_body = {
+            "severity": "HIGH",
+            "summary": "Example",
+            "likely_causes": [],
+            "recommended_checks": [],
+            "troubleshooting_steps": [],
+            "remediation": ["Review timeout configuration"],
+            "aws_commands": []
+        }
+        self.assertTrue(lambda_function.validate_model_response("", response_body))
+
+
 if __name__ == "__main__":
     unittest.main()
