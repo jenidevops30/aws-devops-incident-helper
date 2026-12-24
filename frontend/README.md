@@ -1,6 +1,6 @@
 # AWS DevOps Incident Helper - Frontend
 
-AI-powered serverless DevOps troubleshooting assistant built with React and Vite, powered by Amazon Bedrock (Nova 2 Lite).
+AI-assisted serverless DevOps troubleshooting interface built with React and Vite, using Amazon Bedrock Nova Lite.
 
 ## Features
 
