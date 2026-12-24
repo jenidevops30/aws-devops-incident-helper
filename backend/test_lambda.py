@@ -275,7 +275,7 @@ class TestLambdaBackend(unittest.TestCase):
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 500)
         body = json.loads(res["body"])
-        self.assertEqual(body["error"], "Unable to analyze the incident.")
+        self.assertEqual(body["error"], "Unable to analyze the request right now. Please try again.")
 
     # -------------------------------------------------------------
     # CLI Diagnostic Generator Tests
@@ -494,7 +494,8 @@ class TestLambdaBackend(unittest.TestCase):
     def test_model_response_schema_accepts_complete_default_response(self):
         self.assertTrue(lambda_function.validate_model_response("", self.mock_incident_analysis))
 
-    def test_success_response_marks_remediation_as_operator_approval_required(self):
+    @patch.object(lambda_function, "bedrock")
+    def test_success_response_marks_remediation_as_operator_approval_required(self, mock_bedrock):
         response_body = {
             "severity": "HIGH",
             "summary": "Example",
@@ -504,7 +505,15 @@ class TestLambdaBackend(unittest.TestCase):
             "remediation": ["Review timeout configuration"],
             "aws_commands": []
         }
-        self.assertTrue(lambda_function.validate_model_response("", response_body))
+        mock_bedrock.converse.return_value = {
+            "output": {"message": {"content": [{"text": json.dumps(response_body)}]}}
+        }
+        event = {"body": json.dumps({"incident": "Synthetic incident"})}
+        result = lambda_function.lambda_handler(event, None)
+        self.assertEqual(result["statusCode"], 200)
+        body = json.loads(result["body"])
+        self.assertTrue(body["remediation_requires_operator_approval"])
+        self.assertIn("no changes are executed", body["diagnostic_safety_note"])
 
 
 if __name__ == "__main__":
