@@ -85,6 +85,8 @@ def classify_evidence_confidence(finding, evidence_items, source_text,
                 continue
         valid.append((quote, kind))
     for item in contradictory_evidence if isinstance(contradictory_evidence, list) else []:
+        if isinstance(item, str) and not require_timestamp and item.strip() in source_text:
+            return {"classification": "CONTRADICTED", "reason": "Explicit contradictory evidence is present."}
         if not isinstance(item, dict):
             continue
         quote, target = item.get("quote"), item.get("finding")
