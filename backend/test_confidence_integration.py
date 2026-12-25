@@ -128,7 +128,7 @@ def test_attestation_rejects_wrong_secret_and_stale_timestamp():
 def test_handler_returns_confidence_only_for_authenticated_fresh_evidence():
     finding = "ERROR: upstream request timed out"
     source = "ERROR: upstream request timed out"
-    with patch.dict(os.environ, {"EVIDENCE_ATTESTATION_SECRET": TEST_SECRET}):
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
         with patch.object(lambda_function, "call_bedrock", return_value=_model_result(finding)):
             response = lambda_function.lambda_handler(_event(
                 finding, evidence_attestations={"logs": _attestation("logs", source)}
@@ -169,7 +169,7 @@ def test_handler_rejects_finding_with_explicit_fresh_contradiction():
 
 def test_handler_fails_closed_when_attestation_secret_is_not_configured():
     finding = "ERROR: upstream request timed out"
-    with patch.dict(os.environ, {}, clear=True):
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=""):
         with patch.object(lambda_function, "call_bedrock", return_value=_model_result(finding)):
             response = lambda_function.lambda_handler(_event(finding), None)
     assert response["statusCode"] == 503
