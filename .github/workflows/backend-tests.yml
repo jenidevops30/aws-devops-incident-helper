@@ -12,6 +12,7 @@ on:
     paths:
       - "backend/**"
       - ".github/workflows/backend-tests.yml"
+      - "infra/**"
 
 permissions:
   contents: read
