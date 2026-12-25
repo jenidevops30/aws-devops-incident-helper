@@ -1,0 +1,94 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: IAM-only CloudWatch evidence collector and shared attestation secret access.
+Parameters:
+  AllowedLogGroupNames:
+    Type: CommaDelimitedList
+    Description: Exact CloudWatch log group names the collector may read (maximum five).
+  AllowedLogGroupArns:
+    Type: CommaDelimitedList
+    Description: Matching exact log-group ARNs with trailing :* for FilterLogEvents.
+  EvidenceAttestationSecretArn:
+    Type: String
+    Description: Existing Secrets Manager secret ARN shared by producer and correlation verifier.
+    AllowedPattern: "^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$"
+  CorrelationVerifierRoleName:
+    Type: String
+    Description: Existing correlation Lambda execution role name to grant GetSecretValue.
+Resources:
+  EvidenceCollectorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-evidence-collector"
+      RetentionInDays: 14
+  EvidenceCollectorExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: EvidenceCollectorReadOnly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadAllowListedCloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:FilterLogEvents
+                Resource: !Ref AllowedLogGroupArns
+              - Sid: ReadSigningSecret
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref EvidenceAttestationSecretArn
+              - Sid: WriteCollectorExecutionLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-evidence-collector:log-stream:*"
+  EvidenceCollectorFunction:
+    Type: AWS::Serverless::Function
+    DependsOn:
+      - EvidenceCollectorLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-evidence-collector"
+      Runtime: python3.11
+      Handler: evidence_ingestion.lambda_handler
+      CodeUri: ../backend/
+      Timeout: 30
+      MemorySize: 256
+      Architectures:
+        - arm64
+      Role: !GetAtt EvidenceCollectorExecutionRole.Arn
+      Environment:
+        Variables:
+          EVIDENCE_LOG_GROUP_ALLOWLIST: !Join [",", !Ref AllowedLogGroupNames]
+          EVIDENCE_ATTESTATION_SECRET_ARN: !Ref EvidenceAttestationSecretArn
+  CorrelationVerifierSecretReadPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-correlation-secret-read"
+      Roles:
+        - !Ref CorrelationVerifierRoleName
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadSharedEvidenceAttestationSecret
+            Effect: Allow
+            Action:
+              - secretsmanager:GetSecretValue
+            Resource: !Ref EvidenceAttestationSecretArn
+Outputs:
+  EvidenceCollectorFunctionName:
+    Description: Invoke this function using IAM-authorized Lambda Invoke permissions.
+    Value: !Ref EvidenceCollectorFunction
+  EvidenceCollectorFunctionArn:
+    Value: !GetAtt EvidenceCollectorFunction.Arn
+  EvidenceAttestationSecretArn:
+    Value: !Ref EvidenceAttestationSecretArn
