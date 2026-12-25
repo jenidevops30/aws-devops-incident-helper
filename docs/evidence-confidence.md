@@ -55,10 +55,10 @@ A contradiction is actionable only when its quote occurs verbatim in the named s
 ## Operational limitations
 
 - HMAC proves that the holder of the shared secret attested to the source text and timestamp. It does not independently prove that the underlying AWS service emitted the text. The ingestion component must authenticate its upstream source (for example, an IAM-authorized CloudWatch Logs reader) before signing.
-- This repository does not yet implement that AWS evidence-ingestion component. Until one is deployed and secured, callers cannot legitimately create attestations and confirmed findings will fail closed.
+- Phase 3.9.15 adds a CloudWatch Logs-only producer in `backend/evidence_ingestion.py`. It retrieves only allow-listed log groups using the Lambda execution role, obtains the HMAC key from Secrets Manager at invocation time, and emits the correlation request shape. See `docs/evidence-ingestion.md` and `docs/iam/evidence-collector-invocation.md`. The implementation is not deployed; until a secured producer and matching verifier configuration are deployed and tested, production callers cannot use it and confirmed findings remain fail-closed.
 - The 24-hour maximum age is a conservative default, not a universal definition of freshness. Change it only with an explicit evidence-retention and incident-response policy.
 - HMAC secret rotation must be coordinated across the ingestion component and Lambda. Use a managed secret and a controlled rollout; never log signatures or secret values.
 
 ## Validation
 
-The backend tests cover exact-content binding, wrong-secret rejection, stale-attestation rejection, source-specific support, contradiction precedence, malformed request handling, and fail-closed behavior when the secret is not configured.
+The backend tests cover exact-content binding, wrong-secret rejection, stale-attestation rejection, source-specific support, contradiction precedence, malformed request handling, fail-closed behavior when the secret is not configured, and the new collector's allow-list, time-window, secret, and output contract.
