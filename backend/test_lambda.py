@@ -516,5 +516,67 @@ class TestLambdaBackend(unittest.TestCase):
         self.assertIn("no changes are executed", body["diagnostic_safety_note"])
 
 
+    def test_schema_rejects_non_string_nested_list_items(self):
+        invalid = dict(self.mock_incident_analysis)
+        invalid["likely_causes"] = ["valid", {"unexpected": "object"}]
+        self.assertFalse(lambda_function.validate_model_response("", invalid))
+
+    def test_schema_rejects_malformed_command_objects(self):
+        invalid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": [{
+                "command": "aws ec2 describe-instances --region ap-south-1",
+                "description": ["not", "a", "string"],
+                "purpose": "Inspect instance state",
+                "risk": "READ_ONLY"
+            }]
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", invalid))
+
+    def test_schema_rejects_command_with_non_read_only_risk_label(self):
+        invalid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": [{
+                "command": "aws ec2 describe-instances --region ap-south-1",
+                "description": "Inspect instances",
+                "purpose": "Collect state",
+                "risk": "LOW_RISK"
+            }]
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", invalid))
+
+    def test_schema_accepts_valid_cli_command_object(self):
+        valid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": [{
+                "command": "aws ec2 describe-instances --region ap-south-1",
+                "description": "Inspect instances",
+                "purpose": "Collect instance state",
+                "risk": "READ_ONLY"
+            }]
+        }
+        self.assertTrue(lambda_function.validate_model_response("generate_cli", valid))
+
+    def test_report_schema_rejects_malformed_nested_fields(self):
+        invalid = {
+            "incident_overview": {
+                "title": "Example", "service": "EC2", "severity": "High",
+                "timestamp": "Information not provided.", "status": "Open"
+            },
+            "executive_summary": "Example",
+            "impact": ["Unknown"], "symptoms": ["Unknown"], "evidence": ["Unknown"],
+            "root_cause": {"confirmed": [], "probable": ["Possible"], "unknown": []},
+            "troubleshooting": ["Review metrics"],
+            "diagnostic_commands": [],
+            "remediation": {"immediate": ["Review"], "long_term": "not-a-list"},
+            "verification": ["Review"], "rollback": ["Review"],
+            "prevention": ["Review"], "post_incident_checklist": ["Review"]
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_incident_report", invalid))
+
+
 if __name__ == "__main__":
     unittest.main()
