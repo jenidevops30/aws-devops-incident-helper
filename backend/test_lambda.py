@@ -209,7 +209,7 @@ class TestLambdaBackend(unittest.TestCase):
         sample_logs = (
             "2026-09-13T10:00:00.000Z START RequestId: 11111111-2222-3333-4444-555555555555\n"
             "2026-09-13T10:00:30.123Z Task timed out after 30.00 seconds\n"
-            "HTTPConnectionPool(host='api.internal', port=443): Read timed out.\\n2026-09-13T10:00:30.124Z REPORT RequestId: 11111111 Duration: 30000.00 ms Memory Used: 128 MB"
+            "2026-09-13T10:00:30.124Z REPORT RequestId: 11111111 Duration: 30000.00 ms Memory Used: 128 MB"
         )
         event = {
             "body": json.dumps({"action": "analyze_logs", "logs": sample_logs})
@@ -238,7 +238,7 @@ class TestLambdaBackend(unittest.TestCase):
             }
         }
         event = {
-            "body": json.dumps({"action": "analyze_logs", "logs": "HTTP 502 Bad Gateway from ALB\\n2026-09-13T10:00:30.123Z Task timed out after 30.00 seconds\\nHTTPConnectionPool(host='api.internal', port=443): Read timed out."})
+            "body": json.dumps({"action": "analyze_logs", "logs": "HTTP 502 Bad Gateway from ALB"})
         }
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 200)
@@ -812,6 +812,38 @@ class TestLambdaBackend(unittest.TestCase):
         oversized_list = dict(self.mock_incident_analysis)
         oversized_list["likely_causes"] = ["cause"] * (lambda_function.MAX_RESPONSE_LIST_ITEMS + 1)
         self.assertFalse(lambda_function.validate_model_response("", oversized_list))
+
+    def test_evidence_integrity_accepts_exact_source_quotes(self):
+        source = (
+            "2026-09-13T10:00:30.123Z Task timed out after 30.00 seconds\\n"
+            "HTTPConnectionPool(host='api.internal', port=443): Read timed out."
+        )
+        evidence = self.mock_log_analysis["evidence"]
+        self.assertTrue(lambda_function.validate_evidence_integrity(evidence, source))
+
+    def test_evidence_integrity_rejects_fabricated_or_modified_quotes(self):
+        source = "ERROR connection timed out while calling upstream"
+        fabricated = [{
+            "quote": "ERROR database corruption detected",
+            "significance": "Claims database corruption."
+        }]
+        modified = [{
+            "quote": "ERROR connection timed out while calling upstream.",
+            "significance": "Adds punctuation not present in source."
+        }]
+        self.assertFalse(lambda_function.validate_evidence_integrity(fabricated, source))
+        self.assertFalse(lambda_function.validate_evidence_integrity(modified, source))
+
+    def test_evidence_integrity_rejects_invalid_shapes_and_oversized_lists(self):
+        source = "A real log line"
+        self.assertFalse(lambda_function.validate_evidence_integrity("not-a-list", source))
+        self.assertFalse(lambda_function.validate_evidence_integrity(
+            [{"quote": "A real log line", "significance": "Supported", "extra": "field"}], source
+        ))
+        self.assertFalse(lambda_function.validate_evidence_integrity(
+            [{"quote": "A real log line", "significance": "Supported"}] *
+            (lambda_function.MAX_RESPONSE_LIST_ITEMS + 1), source
+        ))
 
     def test_response_contract_rejects_empty_log_evidence(self):
         invalid = dict(self.mock_log_analysis)
