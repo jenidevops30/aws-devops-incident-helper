@@ -300,11 +300,12 @@ def validate_model_response(action, result):
         if key in command_fields and not _valid_command_list(value, allow_legacy_strings=action in {'', 'analyze_logs'}):
             return False
         if key in evidence_fields:
-            if not all(_has_exact_keys(item, {'quote', 'significance'})
-                       and isinstance(item.get('quote'), str)
-                       and _valid_text(item.get('quote'), MAX_COMMAND_TEXT_LENGTH)
-                       and _valid_text(item.get('significance')) for item in value)
-                    or len(value) > MAX_RESPONSE_LIST_ITEMS:
+            if len(value) > MAX_RESPONSE_LIST_ITEMS or not all(
+                _has_exact_keys(item, {'quote', 'significance'})
+                and _valid_text(item.get('quote'), MAX_COMMAND_TEXT_LENGTH)
+                and _valid_text(item.get('significance'))
+                for item in value
+            ):
                 return False
         elif isinstance(value, list) and key not in command_fields:
             if not _valid_string_list(value):
