@@ -1,4 +1,6 @@
-"""Deterministic, provenance-aware confidence classification."""
+"""Evidence confidence with authenticated source freshness attestations."""
+import hashlib
+import hmac
 from datetime import datetime, timezone, timedelta
 
 TRUSTED_EVIDENCE_SOURCES = {"raw_log", "diagnostic_output", "cli_output"}
@@ -14,6 +16,43 @@ def _parse_timestamp(value):
         return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
     except (ValueError, TypeError):
         return None
+
+
+def evidence_attestation_payload(source_name, source_text, observed_at):
+    """Canonical bytes signed by the trusted evidence-ingestion service."""
+    digest = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+    return f"{source_name}\n{observed_at}\n{digest}".encode("utf-8")
+
+
+def verify_evidence_attestations(sources, attestations, secret, now=None,
+                                 max_age=DEFAULT_MAX_AGE):
+    """Return metadata only for HMAC-authenticated, fresh, content-bound evidence."""
+    if not isinstance(secret, str) or len(secret) < 32:
+        return {}
+    if not isinstance(sources, dict) or not isinstance(attestations, dict):
+        return {}
+    reference = now or datetime.now(timezone.utc)
+    verified = {}
+    for source_name, source_text in sources.items():
+        item = attestations.get(source_name)
+        if not isinstance(source_text, str) or not source_text or not isinstance(item, dict):
+            continue
+        if set(item) != {"observed_at", "signature"}:
+            continue
+        observed_at, signature = item.get("observed_at"), item.get("signature")
+        observed = _parse_timestamp(observed_at)
+        if observed is None or observed > reference or reference - observed > max_age:
+            continue
+        if not isinstance(signature, str) or len(signature) != 64:
+            continue
+        expected = hmac.new(
+            secret.encode("utf-8"),
+            evidence_attestation_payload(source_name, source_text, observed_at),
+            hashlib.sha256
+        ).hexdigest()
+        if hmac.compare_digest(expected, signature.lower()):
+            verified[source_name] = {"observed_at": observed_at}
+    return verified
 
 
 def classify_evidence_confidence(finding, evidence_items, source_text,
@@ -46,13 +85,9 @@ def classify_evidence_confidence(finding, evidence_items, source_text,
                 continue
         valid.append((quote, kind))
     for item in contradictory_evidence if isinstance(contradictory_evidence, list) else []:
-        if isinstance(item, str) and not require_timestamp and item.strip() in source_text:
-            return {"classification": "CONTRADICTED", "reason": "Explicit contradictory evidence is present."}
         if not isinstance(item, dict):
             continue
-        quote, target, kind = item.get("quote"), item.get("finding"), item.get("source_kind", "unknown")
-        if kind not in KNOWN_SOURCE_TYPES:
-            kind = "unknown"
+        quote, target = item.get("quote"), item.get("finding")
         if isinstance(quote, str) and quote.strip() in source_text and target == finding:
             if require_timestamp:
                 observed = _parse_timestamp(item.get("observed_at"))
@@ -62,9 +97,9 @@ def classify_evidence_confidence(finding, evidence_items, source_text,
             return {"classification": "CONTRADICTED", "reason": "Current, source-backed contradictory evidence is present."}
     supporting = [(quote, kind) for quote, kind in valid if finding in quote]
     if any(kind in TRUSTED_EVIDENCE_SOURCES for _, kind in supporting):
-        return {"classification": "CONFIRMED", "reason": "Finding appears verbatim in fresh, source-backed evidence."}
+        return {"classification": "CONFIRMED", "reason": "Finding appears verbatim in fresh, authenticated source evidence."}
     if stale and not valid:
-        return {"classification": "LOW", "reason": "Evidence timestamp is missing, invalid, future-dated, or stale."}
+        return {"classification": "LOW", "reason": "Evidence attestation is missing, invalid, future-dated, or stale."}
     if valid:
         return {"classification": "MEDIUM" if any(k in TRUSTED_EVIDENCE_SOURCES for _, k in valid) else "LOW",
                 "reason": "Evidence exists but does not directly and freshly support this finding."}
@@ -73,7 +108,6 @@ def classify_evidence_confidence(finding, evidence_items, source_text,
 
 def classify_correlation_findings(findings, sources, evidence_metadata=None,
                                   contradictory_evidence=None, now=None):
-    """Classify findings against each original source, never a concatenated provenance label."""
     evidence_metadata = evidence_metadata if isinstance(evidence_metadata, dict) else {}
     kinds = {"logs": "raw_log", "diagnostics": "diagnostic_output", "cli": "cli_output"}
     all_text = "\n".join(v for v in sources.values() if isinstance(v, str))
