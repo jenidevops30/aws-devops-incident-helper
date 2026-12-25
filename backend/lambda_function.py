@@ -262,7 +262,7 @@ def validate_model_response(action, result):
         return False
     schemas = {
         'analyze_logs': {'severity': str, 'summary': str, 'error_pattern': str, 'evidence': list, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list, 'prevention': list},
-        'generate_cli': {'service': str, 'summary': str, 'commands': list},
+        'generate_cli': {'service': str, 'summary': str, 'commands': list, 'safety_note': str},
         'generate_runbook': {'runbook_title': str, 'incident_overview': str, 'severity': str, 'impact': str, 'symptoms': list, 'initial_triage': list, 'evidence_to_collect': list, 'diagnostic_commands': list, 'likely_root_causes': list, 'troubleshooting_procedure': list, 'remediation': list, 'verification': list, 'rollback_considerations': list, 'prevention': list, 'post_incident_checklist': list},
         'generate_incident_report': {'incident_overview': dict, 'executive_summary': str, 'impact': list, 'symptoms': list, 'evidence': list, 'root_cause': dict, 'troubleshooting': list, 'diagnostic_commands': list, 'remediation': dict, 'verification': list, 'rollback': list, 'prevention': list, 'post_incident_checklist': list},
         'generate_incident_correlation': {'summary': str, 'severity': str, 'evidence_relationships': list, 'confirmed_findings': list, 'probable_findings': list, 'possible_findings': list, 'unknowns': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'safe_cli_commands': list, 'next_actions': list},
@@ -315,7 +315,9 @@ def validate_model_response(action, result):
 
     if action == 'generate_runbook' and result['severity'] not in RUNBOOK_SEVERITIES:
         return False
-    if action == 'generate_cli' and not isinstance(result['service'], str):
+    if action == 'generate_cli' and (not isinstance(result['service'], str)
+                                   or not result['service'].strip()
+                                   or not result['safety_note'].strip()):
         return False
     return True
 
