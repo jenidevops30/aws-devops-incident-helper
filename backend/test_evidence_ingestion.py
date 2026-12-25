@@ -33,6 +33,7 @@ class TestEvidenceIngestion(unittest.TestCase):
         self.secrets.get_secret_value.return_value = {"SecretString": SECRET}
         self.event = {
             "log_group_names": ["/aws/lambda/incident-api"],
+            "incident": "Lambda timeout investigation",
             "start_time_ms": int((NOW - timedelta(minutes=10)).timestamp() * 1000),
             "end_time_ms": int(NOW.timestamp() * 1000),
         }
@@ -40,6 +41,7 @@ class TestEvidenceIngestion(unittest.TestCase):
     def test_collects_and_signs_exact_cloudwatch_text(self):
         result = collect_and_attest(self.event, self.logs, self.secrets, now=NOW)
         self.assertEqual(result["action"], "generate_incident_correlation")
+        self.assertEqual(result["incident"], "Lambda timeout investigation")
         self.assertEqual(result["logs"], "ERROR: request timed out\nREPORT RequestId: abc Duration: 30001 ms")
         verified = verify_evidence_attestations(
             {"logs": result["logs"]}, result["evidence_attestations"], SECRET, now=NOW
