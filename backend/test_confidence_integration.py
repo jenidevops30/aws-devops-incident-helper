@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import os
+import unittest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -251,3 +252,48 @@ def test_collector_output_tampering_is_rejected_by_correlation_handler():
                 {"body": json.dumps(producer_payload)}, None
             )
     assert response["statusCode"] == 502
+
+
+
+class TestCollectorCorrelationE2E(unittest.TestCase):
+    def _collect(self):
+        now = datetime.now(timezone.utc)
+        source_text = "ERROR: upstream request timed out"
+        logs_client = MagicMock()
+        logs_client.get_paginator.return_value.paginate.return_value = [
+            {"events": [{"message": source_text}]}
+        ]
+        secrets_client = MagicMock()
+        secrets_client.get_secret_value.return_value = {"SecretString": TEST_SECRET}
+        request = {
+            "incident": "API request timeout investigation",
+            "log_group_names": ["/aws/lambda/nonprod-api"],
+            "start_time_ms": int((now - timedelta(minutes=5)).timestamp() * 1000),
+            "end_time_ms": int(now.timestamp() * 1000),
+            "max_events": 10,
+        }
+        with patch.dict(os.environ, {
+            "EVIDENCE_LOG_GROUP_ALLOWLIST": "/aws/lambda/nonprod-api",
+            "EVIDENCE_ATTESTATION_SECRET_ARN": "arn:aws:secretsmanager:ap-south-1:123456789012:secret:test",
+        }):
+            payload = collect_and_attest(
+                request, logs_client=logs_client, secrets_client=secrets_client, now=now
+            )
+        return payload, source_text
+
+    def test_valid_collector_payload_is_accepted_by_correlation_handler(self):
+        payload, source_text = self._collect()
+        with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
+            with patch.object(lambda_function, "call_bedrock", return_value=_model_result(source_text)):
+                response = lambda_function.lambda_handler({"body": json.dumps(payload)}, None)
+        self.assertEqual(response["statusCode"], 200)
+        result = json.loads(response["body"])
+        self.assertEqual(result["finding_confidence"][0]["classification"], "CONFIRMED")
+
+    def test_tampered_collector_payload_is_rejected_by_correlation_handler(self):
+        payload, source_text = self._collect()
+        payload["logs"] += " tampered"
+        with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
+            with patch.object(lambda_function, "call_bedrock", return_value=_model_result(source_text)):
+                response = lambda_function.lambda_handler({"body": json.dumps(payload)}, None)
+        self.assertEqual(response["statusCode"], 502)
