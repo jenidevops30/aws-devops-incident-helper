@@ -1,6 +1,11 @@
 import json
 import os
+import shlex
 import boto3
+
+class ModelResponseError(Exception):
+    pass
+
 
 REGION = os.environ.get('AWS_REGION', 'ap-south-1')
 MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'apac.amazon.nova-lite-v1:0')
@@ -20,7 +25,7 @@ def build_prompt(incident):
     return f'''You are an AWS DevOps troubleshooting assistant.
 Analyze the incident provided by the user. Return ONLY valid JSON with exactly these fields:
 {{"severity":"LOW|MEDIUM|HIGH|CRITICAL","summary":"Short explanation","likely_causes":["cause 1"],"recommended_checks":["check 1"],"troubleshooting_steps":["step 1"],"remediation":["remediation 1"],"aws_commands":["read-only command 1"]}}
-Rules: never claim AWS account access; do not claim CloudWatch inspection unless logs were supplied; do not invent resources; keep commands read-only.
+Rules: never claim AWS account access; do not claim CloudWatch inspection unless logs were supplied; do not invent resources. Keep diagnostic commands strictly read-only. Separate diagnostic checks from remediation recommendations. Remediation is advisory only and always requires explicit operator review and approval; never imply that changes were executed.
 Incident:\n{incident}'''
 
 
@@ -108,21 +113,107 @@ RUNBOOK / TROUBLESHOOTING CONTEXT:\n{runbook}
 '''
 
 
+# Explicit operation allowlist. This is intentionally narrower than AWS CLI's full
+# command surface; new operations must be reviewed and added with tests.
+READ_ONLY_OPERATIONS = {
+    ("ec2", "describe-instances"): {"--instance-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-security-groups"): {"--group-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-network-interfaces"): {"--network-interface-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-route-tables"): {"--route-table-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-subnets"): {"--subnet-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-vpcs"): {"--vpc-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("elbv2", "describe-target-health"): {"--target-group-arn", "--targets", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("elbv2", "describe-load-balancers"): {"--load-balancer-arns", "--names", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("elbv2", "describe-target-groups"): {"--target-group-arns", "--load-balancer-arn", "--names", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("lambda", "get-function-configuration"): {"--function-name", "--qualifier", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("lambda", "get-function"): {"--function-name", "--qualifier", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("logs", "describe-log-streams"): {"--log-group-name", "--log-group-identifier", "--order-by", "--descending", "--limit", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("logs", "filter-log-events"): {"--log-group-name", "--log-group-identifier", "--log-stream-names", "--start-time", "--end-time", "--filter-pattern", "--limit", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("logs", "get-log-events"): {"--log-group-name", "--log-group-identifier", "--log-stream-name", "--start-time", "--end-time", "--limit", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("logs", "tail"): {"--since", "--follow", "--format", "--filter-pattern", "--region", "--profile", "--no-cli-pager"},
+    ("rds", "describe-db-instances"): {"--db-instance-identifier", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("ecs", "describe-services"): {"--cluster", "--services", "--include", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("ecs", "list-tasks"): {"--cluster", "--service-name", "--desired-status", "--family", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("cloudwatch", "describe-alarms"): {"--alarm-names", "--alarm-name-prefix", "--state-value", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("cloudwatch", "get-metric-statistics"): {"--namespace", "--metric-name", "--dimensions", "--start-time", "--end-time", "--period", "--statistics", "--extended-statistics", "--unit", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("s3api", "head-bucket"): {"--bucket", "--expected-bucket-owner", "--region", "--profile", "--no-cli-pager"},
+    ("s3api", "list-objects-v2"): {"--bucket", "--prefix", "--delimiter", "--max-keys", "--continuation-token", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("sts", "get-caller-identity"): {"--query", "--output", "--region", "--profile", "--no-cli-pager"},
+}
+BOOLEAN_FLAGS = {"--no-cli-pager", "--no-paginate", "--descending", "--follow"}
+
+
+def is_read_only_aws_command(command):
+    """Validate one explicitly allowlisted AWS CLI operation and its option names."""
+    if not isinstance(command, str) or not command.strip():
+        return False
+    # Reject shell syntax, control characters, redirection and command substitution.
+    if any(ch in command for ch in (";", "|", "&", "`", "$", "(", ")", "<", ">", "\\", "\n", "\r")):
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in command):
+        return False
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return False
+    if len(parts) < 3 or parts[0] != "aws":
+        return False
+    service, operation = parts[1], parts[2]
+    allowed_flags = READ_ONLY_OPERATIONS.get((service, operation))
+    if allowed_flags is None:
+        return False
+
+    positional_allowed = (service, operation) == ("logs", "tail")
+    positional_seen = False
+    seen_flags = set()
+    index = 3
+    while index < len(parts):
+        token = parts[index]
+        if token.startswith("--"):
+            flag = token.split("=", 1)[0]
+            if flag not in allowed_flags or flag in seen_flags:
+                return False
+            seen_flags.add(flag)
+            if "=" in token:
+                value = token.split("=", 1)[1]
+                if not value:
+                    return False
+            elif flag not in BOOLEAN_FLAGS:
+                if index + 1 >= len(parts) or parts[index + 1].startswith("-"):
+                    return False
+                index += 1
+        elif token.startswith("-"):
+            return False
+        elif positional_allowed and not positional_seen:
+            positional_seen = True
+        else:
+            return False
+        index += 1
+    return True
+
+
 def sanitize_cli_commands(commands):
     safe = []
     if not isinstance(commands, list):
         return safe
     for item in commands:
         command = item.get('command', '') if isinstance(item, dict) else item if isinstance(item, str) else ''
-        if not isinstance(command, str) or not command.strip():
-            continue
-        if any(keyword in command.lower() for keyword in DESTRUCTIVE_COMMAND_KEYWORDS):
+        if not is_read_only_aws_command(command):
             continue
         if isinstance(item, dict):
-            cleaned = dict(item)
-            cleaned['risk'] = 'READ_ONLY'
+            cleaned = {
+                'command': command.strip(),
+                'description': item.get('description', 'Read-only diagnostic check'),
+                'purpose': item.get('purpose', 'Collects diagnostic evidence'),
+                'risk': 'READ_ONLY'
+            }
         else:
-            cleaned = {'command': command, 'description': 'Diagnostic check', 'purpose': 'Inspects AWS resource state', 'risk': 'READ_ONLY'}
+            cleaned = {
+                'command': command.strip(),
+                'description': 'Read-only diagnostic check',
+                'purpose': 'Collects diagnostic evidence',
+                'risk': 'READ_ONLY'
+            }
         safe.append(cleaned)
     return safe
 
@@ -132,13 +223,88 @@ def sanitize_runbook_commands(commands):
 
 
 def sanitize_correlation_commands(commands):
-    safe = []
-    for item in sanitize_cli_commands(commands):
-        if not item['command'].lstrip().startswith('aws '):
-            continue
-        safe.append({'command': item['command'], 'description': item.get('description', 'Diagnostic check'), 'purpose': item.get('purpose', 'Collects diagnostic evidence'), 'risk': 'READ_ONLY'})
-    return safe
+    return sanitize_cli_commands(commands)
 
+
+def _valid_string_list(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _valid_command_list(value):
+    if not isinstance(value, list):
+        return False
+    for item in value:
+        # Legacy analysis actions return command strings; newer generators return objects.
+        if isinstance(item, str):
+            if not is_read_only_aws_command(item):
+                return False
+            continue
+        if not isinstance(item, dict):
+            return False
+        if not isinstance(item.get('command'), str) or not is_read_only_aws_command(item['command']):
+            return False
+        if not isinstance(item.get('description'), str) or not item['description'].strip():
+            return False
+        if not isinstance(item.get('purpose'), str) or not item['purpose'].strip():
+            return False
+        if item.get('risk') != 'READ_ONLY':
+            return False
+    return True
+
+
+def validate_model_response(action, result):
+    """Validate top-level and nested model output before returning it to the client."""
+    if not isinstance(result, dict):
+        return False
+    schemas = {
+        'analyze_logs': {'severity': str, 'summary': str, 'error_pattern': str, 'evidence': list, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list, 'prevention': list},
+        'generate_cli': {'service': str, 'summary': str, 'commands': list},
+        'generate_runbook': {'runbook_title': str, 'incident_overview': str, 'severity': str, 'impact': str, 'symptoms': list, 'initial_triage': list, 'evidence_to_collect': list, 'diagnostic_commands': list, 'likely_root_causes': list, 'troubleshooting_procedure': list, 'remediation': list, 'verification': list, 'rollback_considerations': list, 'prevention': list, 'post_incident_checklist': list},
+        'generate_incident_report': {'incident_overview': dict, 'executive_summary': str, 'impact': list, 'symptoms': list, 'evidence': list, 'root_cause': dict, 'troubleshooting': list, 'diagnostic_commands': list, 'remediation': dict, 'verification': list, 'rollback': list, 'prevention': list, 'post_incident_checklist': list},
+        'generate_incident_correlation': {'summary': str, 'severity': str, 'evidence_relationships': list, 'confirmed_findings': list, 'probable_findings': list, 'possible_findings': list, 'unknowns': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'safe_cli_commands': list, 'next_actions': list},
+        'default': {'severity': str, 'summary': str, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list}
+    }
+    schema = schemas.get(action, schemas['default'])
+    for key, expected_type in schema.items():
+        if key not in result or not isinstance(result[key], expected_type):
+            return False
+
+    if 'severity' in result and result['severity'] not in {'LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
+        return False
+
+    command_fields = {
+        'aws_commands', 'commands', 'diagnostic_commands', 'safe_cli_commands'
+    }
+    evidence_fields = {'evidence'} if action == 'analyze_logs' else set()
+    for key, value in result.items():
+        if key in command_fields and not _valid_command_list(value):
+            return False
+        if key in evidence_fields:
+            if not all(isinstance(item, dict) and isinstance(item.get('quote'), str)
+                       and isinstance(item.get('significance'), str) for item in value):
+                return False
+        elif isinstance(value, list) and key not in command_fields:
+            if not _valid_string_list(value):
+                return False
+
+    if action == 'generate_incident_report':
+        overview = result['incident_overview']
+        root_cause = result['root_cause']
+        remediation = result['remediation']
+        if not all(isinstance(overview.get(key), str) for key in ('title', 'service', 'severity', 'timestamp', 'status')):
+            return False
+        if overview['severity'] not in {'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
+            return False
+        if not all(_valid_string_list(root_cause.get(key)) for key in ('confirmed', 'probable', 'unknown')):
+            return False
+        if not all(_valid_string_list(remediation.get(key)) for key in ('immediate', 'long_term')):
+            return False
+
+    if action == 'generate_runbook' and result['severity'] not in RUNBOOK_SEVERITIES:
+        return False
+    if action == 'generate_cli' and not isinstance(result['service'], str):
+        return False
+    return True
 
 def is_options_request(event):
     return isinstance(event, dict) and (event.get('httpMethod') == 'OPTIONS' or event.get('requestContext', {}).get('http', {}).get('method') == 'OPTIONS')
@@ -170,7 +336,10 @@ def response(status_code, body):
 
 def call_bedrock(prompt, max_tokens):
     result = bedrock.converse(modelId=MODEL_ID, messages=[{'role': 'user', 'content': [{'text': prompt}]}], inferenceConfig={'maxTokens': max_tokens, 'temperature': 0.2})
-    return extract_json(result['output']['message']['content'][0]['text'])
+    try:
+        return extract_json(result['output']['message']['content'][0]['text'])
+    except (json.JSONDecodeError, TypeError, AttributeError) as exc:
+        raise ModelResponseError('Bedrock returned an invalid JSON response.') from exc
 
 
 def require_string(body, key, required=False, max_length=None, default=''):
@@ -226,7 +395,7 @@ def lambda_handler(event, context):
             values = {key: require_string(body, key, key in {'title', 'description'}, limit) for key, limit in [('title',160),('service',100),('severity',20),('description',10000),('analysis',8000),('logs',10000),('diagnostic_commands',6000),('troubleshooting',6000),('remediation',6000),('verification',6000),('runbook',8000),('timestamp',100)]}
             if values['severity'] not in RUNBOOK_SEVERITIES:
                 return response(400, {'error': 'Invalid severity selected.'})
-            prompt, max_tokens = build_report_prompt(**values), 4096
+            prompt, max_tokens = build_report_prompt(values['title'], values['service'], values['severity'], values['description'], values['analysis'], values['logs'], values['diagnostic_commands'], values['troubleshooting'], values['remediation'], values['verification'], values['runbook'], values['timestamp']), 4096
         elif action == 'generate_incident_correlation':
             incident = require_string(body, 'incident', True, 10000)
             logs = require_string(body, 'logs', False, 12000)
@@ -241,11 +410,15 @@ def lambda_handler(event, context):
 
         print(f'Executing {action or "incident"}: payload_length={len(prompt)} chars')
         result = call_bedrock(prompt, max_tokens)
+        if not validate_model_response(action, result):
+            print(f'Model response schema validation failed for action: {action or "incident"}')
+            return response(502, {'error': 'The analysis service returned an invalid response. Please retry.'})
 
         if action == 'analyze_logs':
             result['aws_commands'] = sanitize_cli_commands(result.get('aws_commands', []))
         elif action == 'generate_cli':
             result['commands'] = sanitize_cli_commands(result.get('commands', []))
+            result['safety_note'] = 'Diagnostic commands are read-only suggestions. Review all commands before execution.'
         elif action == 'generate_runbook':
             result['diagnostic_commands'] = sanitize_runbook_commands(result.get('diagnostic_commands', []))
         elif action == 'generate_incident_report':
@@ -255,7 +428,11 @@ def lambda_handler(event, context):
         else:
             result['aws_commands'] = sanitize_cli_commands(result.get('aws_commands', []))
 
+        result['remediation_requires_operator_approval'] = True
+        result['diagnostic_safety_note'] = 'Diagnostic commands are read-only suggestions. Review all output. Remediation recommendations are advisory and require explicit operator approval; no changes are executed by this service.'
         return response(200, result)
+    except ModelResponseError as exc:
+        return response(502, {'error': str(exc)})
     except ValueError as exc:
         return response(400, {'error': str(exc)})
     except Exception as exc:

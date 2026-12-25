@@ -192,7 +192,7 @@ class TestLambdaBackend(unittest.TestCase):
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 400)
         body = json.loads(res["body"])
-        self.assertIn("20,000", body["error"])
+        self.assertIn("20000", body["error"].replace(",", ""))
 
     @patch.object(lambda_function, "bedrock")
     def test_successful_log_analysis(self, mock_bedrock):
@@ -275,7 +275,7 @@ class TestLambdaBackend(unittest.TestCase):
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 500)
         body = json.loads(res["body"])
-        self.assertEqual(body["error"], "Unable to analyze the incident.")
+        self.assertEqual(body["error"], "Unable to analyze the request right now. Please try again.")
 
     # -------------------------------------------------------------
     # CLI Diagnostic Generator Tests
@@ -369,7 +369,7 @@ class TestLambdaBackend(unittest.TestCase):
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 400)
         body = json.loads(res["body"])
-        self.assertIn("Incident description is too long", body["error"])
+        self.assertIn("too long", body["error"].lower())
 
     def test_sanitize_cli_commands_strips_destructive(self):
         """Destructive commands such as terminate, delete, rm are stripped by sanitizer."""
@@ -443,6 +443,267 @@ class TestLambdaBackend(unittest.TestCase):
         self.assertEqual(body["service"], "RDS")
         self.assertIn("DB_INSTANCE_ID", body["commands"][0]["command"])
         self.assertIn("safety_note", body)
+
+
+    def test_cli_validator_rejects_missing_and_duplicate_flag_values(self):
+        invalid = [
+            "aws ec2 describe-instances --instance-ids --instance-ids --instance-id",
+            "aws elbv2 describe-target-health --target-group-arn --target-group-arn",
+            "aws ec2 describe-instances --instance-ids i-123 --instance-ids i-456",
+        ]
+        for command in invalid:
+            with self.subTest(command=command):
+                self.assertFalse(lambda_function.is_read_only_aws_command(command))
+
+    def test_cli_validator_rejects_mutations_and_shell_chaining(self):
+        invalid = [
+            "aws ec2 terminate-instances --instance-ids i-123",
+            "aws ec2 describe-instances; aws ec2 stop-instances --instance-ids i-123",
+            "aws ec2 describe-instances && echo unsafe",
+            "echo safe",
+        ]
+        for command in invalid:
+            with self.subTest(command=command):
+                self.assertFalse(lambda_function.is_read_only_aws_command(command))
+
+    def test_cli_validator_accepts_complete_read_only_commands(self):
+        valid = [
+            "aws ec2 describe-instances --instance-ids i-123 --region ap-south-1",
+            "aws elbv2 describe-target-health --target-group-arn arn:aws:elasticloadbalancing:ap-south-1:123456789012:targetgroup/demo/abc --region ap-south-1",
+            "aws logs tail /aws/lambda/demo --since 10m",
+        ]
+        for command in valid:
+            with self.subTest(command=command):
+                self.assertTrue(lambda_function.is_read_only_aws_command(command))
+
+    def test_sanitizer_drops_malformed_commands(self):
+        commands = [
+            {"command": "aws ec2 describe-instances --instance-ids --instance-id"},
+            {"command": "aws ec2 describe-instances --instance-ids i-123"},
+            {"command": "aws ec2 stop-instances --instance-ids i-123"},
+        ]
+        sanitized = lambda_function.sanitize_cli_commands(commands)
+        self.assertEqual(len(sanitized), 1)
+        self.assertEqual(sanitized[0]["command"], "aws ec2 describe-instances --instance-ids i-123")
+        self.assertEqual(sanitized[0]["risk"], "READ_ONLY")
+
+    def test_model_response_schema_rejects_missing_fields(self):
+        invalid = {"severity": "HIGH", "summary": "Incomplete response"}
+        self.assertFalse(lambda_function.validate_model_response("", invalid))
+
+    def test_model_response_schema_accepts_complete_default_response(self):
+        self.assertTrue(lambda_function.validate_model_response("", self.mock_incident_analysis))
+
+    @patch.object(lambda_function, "bedrock")
+    def test_success_response_marks_remediation_as_operator_approval_required(self, mock_bedrock):
+        response_body = {
+            "severity": "HIGH",
+            "summary": "Example",
+            "likely_causes": [],
+            "recommended_checks": [],
+            "troubleshooting_steps": [],
+            "remediation": ["Review timeout configuration"],
+            "aws_commands": []
+        }
+        mock_bedrock.converse.return_value = {
+            "output": {"message": {"content": [{"text": json.dumps(response_body)}]}}
+        }
+        event = {"body": json.dumps({"incident": "Synthetic incident"})}
+        result = lambda_function.lambda_handler(event, None)
+        self.assertEqual(result["statusCode"], 200)
+        body = json.loads(result["body"])
+        self.assertTrue(body["remediation_requires_operator_approval"])
+        self.assertIn("no changes are executed", body["diagnostic_safety_note"])
+
+
+    def test_schema_rejects_non_string_nested_list_items(self):
+        invalid = dict(self.mock_incident_analysis)
+        invalid["likely_causes"] = ["valid", {"unexpected": "object"}]
+        self.assertFalse(lambda_function.validate_model_response("", invalid))
+
+    def test_schema_rejects_malformed_command_objects(self):
+        invalid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": [{
+                "command": "aws ec2 describe-instances --region ap-south-1",
+                "description": ["not", "a", "string"],
+                "purpose": "Inspect instance state",
+                "risk": "READ_ONLY"
+            }]
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", invalid))
+
+    def test_schema_rejects_command_with_non_read_only_risk_label(self):
+        invalid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": [{
+                "command": "aws ec2 describe-instances --region ap-south-1",
+                "description": "Inspect instances",
+                "purpose": "Collect state",
+                "risk": "LOW_RISK"
+            }]
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", invalid))
+
+    def test_schema_accepts_valid_cli_command_object(self):
+        valid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": [{
+                "command": "aws ec2 describe-instances --region ap-south-1",
+                "description": "Inspect instances",
+                "purpose": "Collect instance state",
+                "risk": "READ_ONLY"
+            }]
+        }
+        self.assertTrue(lambda_function.validate_model_response("generate_cli", valid))
+
+    def test_report_schema_rejects_malformed_nested_fields(self):
+        invalid = {
+            "incident_overview": {
+                "title": "Example", "service": "EC2", "severity": "High",
+                "timestamp": "Information not provided.", "status": "Open"
+            },
+            "executive_summary": "Example",
+            "impact": ["Unknown"], "symptoms": ["Unknown"], "evidence": ["Unknown"],
+            "root_cause": {"confirmed": [], "probable": ["Possible"], "unknown": []},
+            "troubleshooting": ["Review metrics"],
+            "diagnostic_commands": [],
+            "remediation": {"immediate": ["Review"], "long_term": "not-a-list"},
+            "verification": ["Review"], "rollback": ["Review"],
+            "prevention": ["Review"], "post_incident_checklist": ["Review"]
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_incident_report", invalid))
+
+
+    def test_cli_policy_requires_explicit_service_operation_and_flags(self):
+        accepted = [
+            "aws ec2 describe-instances --instance-ids i-123 --region ap-south-1",
+            "aws elbv2 describe-target-health --target-group-arn arn:aws:elasticloadbalancing:ap-south-1:123456789012:targetgroup/demo/abc --region ap-south-1",
+            "aws lambda get-function-configuration --function-name demo --region ap-south-1",
+            "aws logs tail /aws/lambda/demo --since 10m",
+            "aws rds describe-db-instances --db-instance-identifier demo"
+        ]
+        rejected = [
+            "aws ec2 describe-future-things --region ap-south-1",
+            "aws ec2 describe-instances --instance-ids i-123 --output-file result.txt",
+            "aws ec2 describe-instances -i i-123",
+            "aws ec2 describe-instances --instance-ids i-123 > output.txt",
+            "aws ec2 describe-instances --instance-ids i-123 $(echo unsafe)",
+            "aws ec2 describe-instances --instance-ids i-123\naws ec2 stop-instances --instance-ids i-123",
+            "aws ec2 describe-instances --instance-ids i-123 --instance-ids i-456",
+            "aws ec2 stop-instances --instance-ids i-123"
+        ]
+        for command in accepted:
+            with self.subTest(command=command):
+                self.assertTrue(lambda_function.is_read_only_aws_command(command))
+        for command in rejected:
+            with self.subTest(command=command):
+                self.assertFalse(lambda_function.is_read_only_aws_command(command))
+
+    @patch.object(lambda_function, "bedrock")
+    def test_generator_actions_successfully_validate_and_sanitize(self, mock_bedrock):
+        read_only = {
+            "command": "aws ec2 describe-instances --region ap-south-1",
+            "description": "Inspect instance state",
+            "purpose": "Collect instance evidence",
+            "risk": "READ_ONLY"
+        }
+        fixtures = {
+            "generate_runbook": {
+                "runbook_title": "EC2 availability triage", "incident_overview": "EC2 instances are reported unavailable.",
+                "severity": "High", "impact": "Impact not confirmed.",
+                "symptoms": ["Application unavailable"], "initial_triage": ["Review instance state"],
+                "evidence_to_collect": ["Instance status checks"], "diagnostic_commands": [read_only],
+                "likely_root_causes": ["Possible instance health issue"], "troubleshooting_procedure": ["Review status checks"],
+                "remediation": ["Operator review required"], "verification": ["Confirm application health"],
+                "rollback_considerations": ["No change has been made"], "prevention": ["Review alarms"],
+                "post_incident_checklist": ["Document findings"]
+            },
+            "generate_incident_report": {
+                "incident_overview": {"title": "EC2 incident", "service": "EC2", "severity": "High", "timestamp": "Information not provided.", "status": "Open"},
+                "executive_summary": "An EC2 availability issue was reported.",
+                "impact": ["Impact not confirmed."], "symptoms": ["Application unavailable"],
+                "evidence": ["Information not provided."],
+                "root_cause": {"confirmed": [], "probable": ["Instance health issue"], "unknown": ["Underlying cause"]},
+                "troubleshooting": ["Review instance status checks"], "diagnostic_commands": [read_only],
+                "remediation": {"immediate": ["Operator review required"], "long_term": ["Review monitoring"]},
+                "verification": ["Confirm service health"], "rollback": ["No changes have been made"],
+                "prevention": ["Review alarms"], "post_incident_checklist": ["Document findings"]
+            },
+            "generate_incident_correlation": {
+                "summary": "The supplied incident suggests an EC2 availability issue.",
+                "severity": "HIGH", "evidence_relationships": ["No independent evidence supplied."],
+                "confirmed_findings": [], "probable_findings": ["Instance health may be involved."],
+                "possible_findings": ["Network path issue"], "unknowns": ["Instance status is unknown."],
+                "recommended_checks": ["Review instance status checks"], "troubleshooting_steps": ["Collect status evidence"],
+                "safe_cli_commands": [read_only], "next_actions": ["Operator to review evidence"]
+            }
+        }
+        requests = {
+            "generate_runbook": {"title": "EC2 triage", "service": "EC2", "severity": "High", "description": "EC2 application unavailable"},
+            "generate_incident_report": {"title": "EC2 incident", "service": "EC2", "severity": "High", "description": "EC2 application unavailable"},
+            "generate_incident_correlation": {"incident": "EC2 application unavailable"}
+        }
+        for action, result_body in fixtures.items():
+            with self.subTest(action=action):
+                mock_bedrock.converse.return_value = {
+                    "output": {"message": {"content": [{"text": json.dumps(result_body)}]}}
+                }
+                response = lambda_function.lambda_handler(
+                    {"body": json.dumps({"action": action, **requests[action]})}, None
+                )
+                self.assertEqual(response["statusCode"], 200, response["body"])
+                body = json.loads(response["body"])
+                self.assertTrue(body["remediation_requires_operator_approval"])
+                self.assertIn("no changes are executed", body["diagnostic_safety_note"])
+                command_key = {
+                    "generate_runbook": "diagnostic_commands",
+                    "generate_incident_report": "diagnostic_commands",
+                    "generate_incident_correlation": "safe_cli_commands"
+                }[action]
+                self.assertEqual(body[command_key][0]["risk"], "READ_ONLY")
+                self.assertEqual(body[command_key][0]["command"], read_only["command"])
+
+    @patch.object(lambda_function, "bedrock")
+    def test_generator_actions_reject_invalid_command_payloads(self, mock_bedrock):
+        fixtures = {
+            "generate_runbook": {
+                "runbook_title": "Triage", "incident_overview": "Issue reported.", "severity": "High", "impact": "Unknown",
+                "symptoms": [], "initial_triage": [], "evidence_to_collect": [],
+                "diagnostic_commands": [{"command": "aws ec2 stop-instances --instance-ids i-123", "description": "Stop", "purpose": "Mutate", "risk": "READ_ONLY"}],
+                "likely_root_causes": [], "troubleshooting_procedure": [], "remediation": [], "verification": [],
+                "rollback_considerations": [], "prevention": [], "post_incident_checklist": []
+            },
+            "generate_incident_report": {
+                "incident_overview": {"title": "Triage", "service": "EC2", "severity": "High", "timestamp": "Information not provided.", "status": "Open"},
+                "executive_summary": "Issue reported.", "impact": [], "symptoms": [], "evidence": [],
+                "root_cause": {"confirmed": [], "probable": [], "unknown": []}, "troubleshooting": [],
+                "diagnostic_commands": [{"command": "aws ec2 stop-instances --instance-ids i-123", "description": "Stop", "purpose": "Mutate", "risk": "READ_ONLY"}],
+                "remediation": {"immediate": [], "long_term": []}, "verification": [], "rollback": [], "prevention": [], "post_incident_checklist": []
+            },
+            "generate_incident_correlation": {
+                "summary": "Issue reported.", "severity": "HIGH", "evidence_relationships": [], "confirmed_findings": [],
+                "probable_findings": [], "possible_findings": [], "unknowns": [], "recommended_checks": [],
+                "troubleshooting_steps": [], "safe_cli_commands": ["aws ec2 stop-instances --instance-ids i-123"], "next_actions": []
+            }
+        }
+        requests = {
+            "generate_runbook": {"title": "Triage", "service": "EC2", "severity": "High", "description": "Issue"},
+            "generate_incident_report": {"title": "Triage", "service": "EC2", "severity": "High", "description": "Issue"},
+            "generate_incident_correlation": {"incident": "Issue"}
+        }
+        for action, result_body in fixtures.items():
+            with self.subTest(action=action):
+                mock_bedrock.converse.return_value = {
+                    "output": {"message": {"content": [{"text": json.dumps(result_body)}]}}
+                }
+                response = lambda_function.lambda_handler(
+                    {"body": json.dumps({"action": action, **requests[action]})}, None
+                )
+                self.assertEqual(response["statusCode"], 502, response["body"])
 
 
 if __name__ == "__main__":
