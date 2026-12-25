@@ -1,18 +1,10 @@
-# IAM policy for the evidence collector Lambda execution role
-#
-# Replace the placeholders with exact resources in the selected Region.
-# Keep one statement per log-group ARN if groups are in different projects.
-# No logs:DescribeLogGroups, logs:StartQuery, write, delete, or wildcard actions.
-
 {
   "Version": "2012-10-17",
   "Statement": [
     {
       "Sid": "ReadOnlyAllowListedCloudWatchLogGroups",
       "Effect": "Allow",
-      "Action": [
-        "logs:FilterLogEvents"
-      ],
+      "Action": ["logs:FilterLogEvents"],
       "Resource": [
         "arn:aws:logs:ap-south-1:123456789012:log-group:/aws/lambda/incident-api:*",
         "arn:aws:logs:ap-south-1:123456789012:log-group:/aws/lambda/worker:*"
@@ -21,9 +13,7 @@
     {
       "Sid": "ReadOnlySigningSecret",
       "Effect": "Allow",
-      "Action": [
-        "secretsmanager:GetSecretValue"
-      ],
+      "Action": ["secretsmanager:GetSecretValue"],
       "Resource": "arn:aws:secretsmanager:ap-south-1:123456789012:secret:evidence-key-REPLACE"
     }
   ]

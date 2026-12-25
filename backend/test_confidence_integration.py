@@ -2,8 +2,11 @@ import hashlib
 import hmac
 import json
 import os
+import unittest
 from datetime import datetime, timezone, timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+from evidence_ingestion import collect_and_attest
 
 import lambda_function
 from evidence_confidence import (
@@ -128,7 +131,7 @@ def test_attestation_rejects_wrong_secret_and_stale_timestamp():
 def test_handler_returns_confidence_only_for_authenticated_fresh_evidence():
     finding = "ERROR: upstream request timed out"
     source = "ERROR: upstream request timed out"
-    with patch.dict(os.environ, {"EVIDENCE_ATTESTATION_SECRET": TEST_SECRET}):
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
         with patch.object(lambda_function, "call_bedrock", return_value=_model_result(finding)):
             response = lambda_function.lambda_handler(_event(
                 finding, evidence_attestations={"logs": _attestation("logs", source)}
@@ -142,7 +145,7 @@ def test_handler_rejects_stale_signed_confirmed_finding():
     finding = "ERROR: upstream request timed out"
     source = "ERROR: upstream request timed out"
     old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
-    with patch.dict(os.environ, {"EVIDENCE_ATTESTATION_SECRET": TEST_SECRET}):
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
         with patch.object(lambda_function, "call_bedrock", return_value=_model_result(finding)):
             response = lambda_function.lambda_handler(_event(
                 finding, evidence_attestations={"logs": _attestation("logs", source, old)}
@@ -153,7 +156,7 @@ def test_handler_rejects_stale_signed_confirmed_finding():
 def test_handler_rejects_finding_with_explicit_fresh_contradiction():
     finding = "Instance status check failed"
     source = "Instance status check failed. Instance status check passed."
-    with patch.dict(os.environ, {"EVIDENCE_ATTESTATION_SECRET": TEST_SECRET}):
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
         with patch.object(lambda_function, "call_bedrock", return_value=_model_result(finding)):
             response = lambda_function.lambda_handler(_event(
                 finding,
@@ -169,7 +172,7 @@ def test_handler_rejects_finding_with_explicit_fresh_contradiction():
 
 def test_handler_fails_closed_when_attestation_secret_is_not_configured():
     finding = "ERROR: upstream request timed out"
-    with patch.dict(os.environ, {}, clear=True):
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=""):
         with patch.object(lambda_function, "call_bedrock", return_value=_model_result(finding)):
             response = lambda_function.lambda_handler(_event(finding), None)
     assert response["statusCode"] == 503
@@ -177,9 +180,120 @@ def test_handler_fails_closed_when_attestation_secret_is_not_configured():
 
 def test_handler_rejects_malformed_attestation():
     finding = "ERROR: upstream request timed out"
-    with patch.dict(os.environ, {"EVIDENCE_ATTESTATION_SECRET": TEST_SECRET}):
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
         with patch.object(lambda_function, "call_bedrock", return_value=_model_result(finding)):
             response = lambda_function.lambda_handler(_event(
                 finding, evidence_attestations={"logs": {"timestamp": "not-the-contract"}}
             ), None)
     assert response["statusCode"] == 400
+
+
+
+def test_collector_output_is_accepted_by_correlation_handler_end_to_end():
+    now = datetime.now(timezone.utc)
+    source_text = "ERROR: upstream request timed out"
+    logs_client = MagicMock()
+    logs_client.get_paginator.return_value.paginate.return_value = [
+        {"events": [{"message": source_text}]}
+    ]
+    secrets_client = MagicMock()
+    secrets_client.get_secret_value.return_value = {"SecretString": TEST_SECRET}
+    request = {
+        "incident": "API request timeout investigation",
+        "log_group_names": ["/aws/lambda/nonprod-api"],
+        "start_time_ms": int((now - timedelta(minutes=5)).timestamp() * 1000),
+        "end_time_ms": int(now.timestamp() * 1000),
+        "max_events": 10,
+    }
+    with patch.dict(os.environ, {
+        "EVIDENCE_LOG_GROUP_ALLOWLIST": "/aws/lambda/nonprod-api",
+        "EVIDENCE_ATTESTATION_SECRET_ARN": "arn:aws:secretsmanager:ap-south-1:123456789012:secret:test",
+    }):
+        producer_payload = collect_and_attest(
+            request, logs_client=logs_client, secrets_client=secrets_client, now=now
+        )
+    finding = source_text
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
+        with patch.object(lambda_function, "call_bedrock", return_value=_model_result(finding)):
+            response = lambda_function.lambda_handler(
+                {"body": json.dumps(producer_payload)}, None
+            )
+    assert response["statusCode"] == 200
+    result = json.loads(response["body"])
+    assert result["finding_confidence"][0]["classification"] == "CONFIRMED"
+
+
+def test_collector_output_tampering_is_rejected_by_correlation_handler():
+    now = datetime.now(timezone.utc)
+    source_text = "ERROR: upstream request timed out"
+    logs_client = MagicMock()
+    logs_client.get_paginator.return_value.paginate.return_value = [
+        {"events": [{"message": source_text}]}
+    ]
+    secrets_client = MagicMock()
+    secrets_client.get_secret_value.return_value = {"SecretString": TEST_SECRET}
+    request = {
+        "incident": "API request timeout investigation",
+        "log_group_names": ["/aws/lambda/nonprod-api"],
+        "start_time_ms": int((now - timedelta(minutes=5)).timestamp() * 1000),
+        "end_time_ms": int(now.timestamp() * 1000),
+    }
+    with patch.dict(os.environ, {
+        "EVIDENCE_LOG_GROUP_ALLOWLIST": "/aws/lambda/nonprod-api",
+        "EVIDENCE_ATTESTATION_SECRET_ARN": "arn:aws:secretsmanager:ap-south-1:123456789012:secret:test",
+    }):
+        producer_payload = collect_and_attest(
+            request, logs_client=logs_client, secrets_client=secrets_client, now=now
+        )
+    producer_payload["logs"] += " tampered"
+    with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
+        with patch.object(lambda_function, "call_bedrock", return_value=_model_result(source_text)):
+            response = lambda_function.lambda_handler(
+                {"body": json.dumps(producer_payload)}, None
+            )
+    assert response["statusCode"] == 502
+
+
+
+class TestCollectorCorrelationE2E(unittest.TestCase):
+    def _collect(self):
+        now = datetime.now(timezone.utc)
+        source_text = "ERROR: upstream request timed out"
+        logs_client = MagicMock()
+        logs_client.get_paginator.return_value.paginate.return_value = [
+            {"events": [{"message": source_text}]}
+        ]
+        secrets_client = MagicMock()
+        secrets_client.get_secret_value.return_value = {"SecretString": TEST_SECRET}
+        request = {
+            "incident": "API request timeout investigation",
+            "log_group_names": ["/aws/lambda/nonprod-api"],
+            "start_time_ms": int((now - timedelta(minutes=5)).timestamp() * 1000),
+            "end_time_ms": int(now.timestamp() * 1000),
+            "max_events": 10,
+        }
+        with patch.dict(os.environ, {
+            "EVIDENCE_LOG_GROUP_ALLOWLIST": "/aws/lambda/nonprod-api",
+            "EVIDENCE_ATTESTATION_SECRET_ARN": "arn:aws:secretsmanager:ap-south-1:123456789012:secret:test",
+        }):
+            payload = collect_and_attest(
+                request, logs_client=logs_client, secrets_client=secrets_client, now=now
+            )
+        return payload, source_text
+
+    def test_valid_collector_payload_is_accepted_by_correlation_handler(self):
+        payload, source_text = self._collect()
+        with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
+            with patch.object(lambda_function, "call_bedrock", return_value=_model_result(source_text)):
+                response = lambda_function.lambda_handler({"body": json.dumps(payload)}, None)
+        self.assertEqual(response["statusCode"], 200)
+        result = json.loads(response["body"])
+        self.assertEqual(result["finding_confidence"][0]["classification"], "CONFIRMED")
+
+    def test_tampered_collector_payload_is_rejected_by_correlation_handler(self):
+        payload, source_text = self._collect()
+        payload["logs"] += " tampered"
+        with patch.object(lambda_function, "load_evidence_attestation_secret", return_value=TEST_SECRET):
+            with patch.object(lambda_function, "call_bedrock", return_value=_model_result(source_text)):
+                response = lambda_function.lambda_handler({"body": json.dumps(payload)}, None)
+        self.assertEqual(response["statusCode"], 502)
