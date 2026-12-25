@@ -266,6 +266,25 @@ def _valid_command_list(value, allow_legacy_strings=False):
     return True
 
 
+def validate_evidence_integrity(evidence, source_text):
+    """Require every quoted evidence item to be an exact excerpt of supplied source text."""
+    if not isinstance(evidence, list) or not isinstance(source_text, str):
+        return False
+    if len(evidence) > MAX_RESPONSE_LIST_ITEMS:
+        return False
+    for item in evidence:
+        if not _has_exact_keys(item, {'quote', 'significance'}):
+            return False
+        quote = item.get('quote')
+        if not _valid_text(quote, MAX_COMMAND_TEXT_LENGTH):
+            return False
+        if not _valid_text(item.get('significance')):
+            return False
+        if quote not in source_text:
+            return False
+    return True
+
+
 def validate_model_response(action, result):
     """Validate top-level and nested model output before returning it to the client."""
     if not isinstance(result, dict):
