@@ -423,7 +423,8 @@ class TestLambdaBackend(unittest.TestCase):
                                         "purpose": "Verify database availability",
                                         "risk": "READ_ONLY"
                                     }
-                                ]
+                                ],
+                                "safety_note": "Review commands before execution."
                             })
                         }
                     ]
@@ -705,6 +706,18 @@ class TestLambdaBackend(unittest.TestCase):
                 )
                 self.assertEqual(response["statusCode"], 502, response["body"])
 
+
+    def test_generate_cli_rejects_missing_or_empty_safety_note(self):
+        valid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": []
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", valid))
+        valid["safety_note"] = ""
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", valid))
+        valid["safety_note"] = "Review commands before execution."
+        self.assertTrue(lambda_function.validate_model_response("generate_cli", valid))
 
     def test_model_response_rejects_unexpected_top_level_fields(self):
         invalid = dict(self.mock_incident_analysis)
