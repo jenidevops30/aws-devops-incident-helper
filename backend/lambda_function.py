@@ -476,7 +476,7 @@ def lambda_handler(event, context):
             return response(502, {'error': 'The analysis service returned an invalid response. Please retry.'})
 
         # Enforce provenance at the response boundary, not only in isolated unit tests.
-        # Enforce provenance at the response boundary, not only in isolated unit tests.
+
         if action == 'analyze_logs':
             source_text = require_string(body, 'logs', True, 20000)
             if not validate_evidence_integrity(result.get('evidence', []), source_text):
