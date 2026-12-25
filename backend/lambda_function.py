@@ -483,11 +483,7 @@ def lambda_handler(event, context):
                 print('Model response evidence provenance validation failed for analyze_logs')
                 return response(502, {'error': 'The analysis service returned evidence that could not be verified against supplied logs.'})
         elif action == 'generate_incident_correlation':
-            source_text = '\\n'.join(require_string(body, key, False, limit) for key, limit in [
-                ('incident', 10000), ('logs', 12000), ('diagnostics', 10000),
-                ('cli', 8000), ('previous', 8000), ('runbook', 8000)
-            ])
-            if not validate_confirmed_findings(result.get('confirmed_findings', []), source_text):
+            source_text = '\\\\n'.join(require_string(body, key, False, limit) for key, limit in [\n                ('logs', 12000), ('diagnostics', 10000), ('cli', 8000)\n            ])\n            if not validate_confirmed_findings(result.get('confirmed_findings', []), source_text):
                 print('Model response confirmed-finding provenance validation failed for generate_incident_correlation')
                 return response(502, {'error': 'The analysis service returned confirmed findings that could not be verified against supplied information.'})
         elif action == 'generate_incident_report':
