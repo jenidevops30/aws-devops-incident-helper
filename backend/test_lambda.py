@@ -423,7 +423,8 @@ class TestLambdaBackend(unittest.TestCase):
                                         "purpose": "Verify database availability",
                                         "risk": "READ_ONLY"
                                     }
-                                ]
+                                ],
+                                "safety_note": "Review commands before execution."
                             })
                         }
                     ]
@@ -556,7 +557,8 @@ class TestLambdaBackend(unittest.TestCase):
                 "description": "Inspect instances",
                 "purpose": "Collect instance state",
                 "risk": "READ_ONLY"
-            }]
+            }],
+            "safety_note": "Review commands before execution."
         }
         self.assertTrue(lambda_function.validate_model_response("generate_cli", valid))
 
@@ -704,6 +706,64 @@ class TestLambdaBackend(unittest.TestCase):
                     {"body": json.dumps({"action": action, **requests[action]})}, None
                 )
                 self.assertEqual(response["statusCode"], 502, response["body"])
+
+
+    def test_generate_cli_rejects_missing_or_empty_safety_note(self):
+        valid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": []
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", valid))
+        valid["safety_note"] = ""
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", valid))
+        valid["safety_note"] = "Review commands before execution."
+        self.assertTrue(lambda_function.validate_model_response("generate_cli", valid))
+
+    def test_model_response_rejects_unexpected_top_level_fields(self):
+        invalid = dict(self.mock_incident_analysis)
+        invalid["unreviewed_actions"] = ["perform a configuration change"]
+        self.assertFalse(lambda_function.validate_model_response("", invalid))
+
+    def test_model_response_rejects_extra_command_object_fields(self):
+        invalid = {
+            "service": "EC2",
+            "summary": "Inspect instances",
+            "commands": [{
+                "command": "aws ec2 describe-instances --region ap-south-1",
+                "description": "Inspect instances",
+                "purpose": "Collect instance state",
+                "risk": "READ_ONLY",
+                "execute_automatically": True
+            }]
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", invalid))
+
+    def test_report_schema_rejects_unexpected_nested_fields(self):
+        invalid = {
+            "incident_overview": {
+                "title": "Example", "service": "EC2", "severity": "High",
+                "timestamp": "Information not provided.", "status": "Open",
+                "account_id": "123456789012"
+            },
+            "executive_summary": "Example",
+            "impact": [], "symptoms": [], "evidence": [],
+            "root_cause": {"confirmed": [], "probable": [], "unknown": []},
+            "troubleshooting": [], "diagnostic_commands": [],
+            "remediation": {"immediate": [], "long_term": []},
+            "verification": [], "rollback": [], "prevention": [],
+            "post_incident_checklist": []
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_incident_report", invalid))
+
+    def test_log_schema_rejects_unexpected_evidence_fields(self):
+        invalid = dict(self.mock_log_analysis)
+        invalid["evidence"] = [{
+            "quote": "Task timed out",
+            "significance": "Execution exceeded timeout",
+            "source_account": "123456789012"
+        }]
+        self.assertFalse(lambda_function.validate_model_response("analyze_logs", invalid))
 
 
 if __name__ == "__main__":

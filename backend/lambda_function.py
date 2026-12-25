@@ -230,6 +230,10 @@ def _valid_string_list(value):
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
+def _has_exact_keys(value, expected):
+    return isinstance(value, dict) and set(value) == set(expected)
+
+
 def _valid_command_list(value):
     if not isinstance(value, list):
         return False
@@ -239,7 +243,7 @@ def _valid_command_list(value):
             if not is_read_only_aws_command(item):
                 return False
             continue
-        if not isinstance(item, dict):
+        if not _has_exact_keys(item, {'command', 'description', 'purpose', 'risk'}):
             return False
         if not isinstance(item.get('command'), str) or not is_read_only_aws_command(item['command']):
             return False
@@ -258,13 +262,15 @@ def validate_model_response(action, result):
         return False
     schemas = {
         'analyze_logs': {'severity': str, 'summary': str, 'error_pattern': str, 'evidence': list, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list, 'prevention': list},
-        'generate_cli': {'service': str, 'summary': str, 'commands': list},
+        'generate_cli': {'service': str, 'summary': str, 'commands': list, 'safety_note': str},
         'generate_runbook': {'runbook_title': str, 'incident_overview': str, 'severity': str, 'impact': str, 'symptoms': list, 'initial_triage': list, 'evidence_to_collect': list, 'diagnostic_commands': list, 'likely_root_causes': list, 'troubleshooting_procedure': list, 'remediation': list, 'verification': list, 'rollback_considerations': list, 'prevention': list, 'post_incident_checklist': list},
         'generate_incident_report': {'incident_overview': dict, 'executive_summary': str, 'impact': list, 'symptoms': list, 'evidence': list, 'root_cause': dict, 'troubleshooting': list, 'diagnostic_commands': list, 'remediation': dict, 'verification': list, 'rollback': list, 'prevention': list, 'post_incident_checklist': list},
         'generate_incident_correlation': {'summary': str, 'severity': str, 'evidence_relationships': list, 'confirmed_findings': list, 'probable_findings': list, 'possible_findings': list, 'unknowns': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'safe_cli_commands': list, 'next_actions': list},
         'default': {'severity': str, 'summary': str, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list}
     }
     schema = schemas.get(action, schemas['default'])
+    if set(result) != set(schema):
+        return False
     for key, expected_type in schema.items():
         if key not in result or not isinstance(result[key], expected_type):
             return False
@@ -280,7 +286,8 @@ def validate_model_response(action, result):
         if key in command_fields and not _valid_command_list(value):
             return False
         if key in evidence_fields:
-            if not all(isinstance(item, dict) and isinstance(item.get('quote'), str)
+            if not all(_has_exact_keys(item, {'quote', 'significance'})
+                       and isinstance(item.get('quote'), str)
                        and isinstance(item.get('significance'), str) for item in value):
                 return False
         elif isinstance(value, list) and key not in command_fields:
@@ -291,6 +298,12 @@ def validate_model_response(action, result):
         overview = result['incident_overview']
         root_cause = result['root_cause']
         remediation = result['remediation']
+        if not _has_exact_keys(overview, {'title', 'service', 'severity', 'timestamp', 'status'}):
+            return False
+        if not _has_exact_keys(root_cause, {'confirmed', 'probable', 'unknown'}):
+            return False
+        if not _has_exact_keys(remediation, {'immediate', 'long_term'}):
+            return False
         if not all(isinstance(overview.get(key), str) for key in ('title', 'service', 'severity', 'timestamp', 'status')):
             return False
         if overview['severity'] not in {'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
@@ -302,7 +315,9 @@ def validate_model_response(action, result):
 
     if action == 'generate_runbook' and result['severity'] not in RUNBOOK_SEVERITIES:
         return False
-    if action == 'generate_cli' and not isinstance(result['service'], str):
+    if action == 'generate_cli' and (not isinstance(result['service'], str)
+                                   or not result['service'].strip()
+                                   or not result['safety_note'].strip()):
         return False
     return True
 
