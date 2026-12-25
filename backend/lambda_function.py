@@ -395,7 +395,7 @@ def lambda_handler(event, context):
             values = {key: require_string(body, key, key in {'title', 'description'}, limit) for key, limit in [('title',160),('service',100),('severity',20),('description',10000),('analysis',8000),('logs',10000),('diagnostic_commands',6000),('troubleshooting',6000),('remediation',6000),('verification',6000),('runbook',8000),('timestamp',100)]}
             if values['severity'] not in RUNBOOK_SEVERITIES:
                 return response(400, {'error': 'Invalid severity selected.'})
-            prompt, max_tokens = build_report_prompt(**values), 4096
+            prompt, max_tokens = build_report_prompt(values['title'], values['service'], values['severity'], values['description'], values['analysis'], values['logs'], values['diagnostic_commands'], values['troubleshooting'], values['remediation'], values['verification'], values['runbook'], values['timestamp']), 4096
         elif action == 'generate_incident_correlation':
             incident = require_string(body, 'incident', True, 10000)
             logs = require_string(body, 'logs', False, 12000)
