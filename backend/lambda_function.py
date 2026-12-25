@@ -226,30 +226,40 @@ def sanitize_correlation_commands(commands):
     return sanitize_cli_commands(commands)
 
 
-def _valid_string_list(value):
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+MAX_RESPONSE_LIST_ITEMS = 50
+MAX_RESPONSE_TEXT_LENGTH = 4000
+MAX_COMMAND_TEXT_LENGTH = 2000
+
+
+def _valid_text(value, max_length=MAX_RESPONSE_TEXT_LENGTH):
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= max_length
+
+
+def _valid_string_list(value, max_items=MAX_RESPONSE_LIST_ITEMS):
+    return (
+        isinstance(value, list)
+        and len(value) <= max_items
+        and all(_valid_text(item, MAX_COMMAND_TEXT_LENGTH) for item in value)
+    )
 
 
 def _has_exact_keys(value, expected):
     return isinstance(value, dict) and set(value) == set(expected)
 
 
-def _valid_command_list(value):
-    if not isinstance(value, list):
+def _valid_command_list(value, allow_legacy_strings=False):
+    if not isinstance(value, list) or len(value) > MAX_RESPONSE_LIST_ITEMS:
         return False
     for item in value:
-        # Legacy analysis actions return command strings; newer generators return objects.
         if isinstance(item, str):
-            if not is_read_only_aws_command(item):
+            if not allow_legacy_strings or not is_read_only_aws_command(item):
                 return False
             continue
         if not _has_exact_keys(item, {'command', 'description', 'purpose', 'risk'}):
             return False
-        if not isinstance(item.get('command'), str) or not is_read_only_aws_command(item['command']):
+        if not _valid_text(item.get('command'), MAX_COMMAND_TEXT_LENGTH) or not is_read_only_aws_command(item['command']):
             return False
-        if not isinstance(item.get('description'), str) or not item['description'].strip():
-            return False
-        if not isinstance(item.get('purpose'), str) or not item['purpose'].strip():
+        if not _valid_text(item.get('description')) or not _valid_text(item.get('purpose')):
             return False
         if item.get('risk') != 'READ_ONLY':
             return False
@@ -268,11 +278,15 @@ def validate_model_response(action, result):
         'generate_incident_correlation': {'summary': str, 'severity': str, 'evidence_relationships': list, 'confirmed_findings': list, 'probable_findings': list, 'possible_findings': list, 'unknowns': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'safe_cli_commands': list, 'next_actions': list},
         'default': {'severity': str, 'summary': str, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list}
     }
+    if action not in {'', 'analyze_logs', 'generate_cli', 'generate_runbook', 'generate_incident_report', 'generate_incident_correlation'}:
+        return False
     schema = schemas.get(action, schemas['default'])
     if set(result) != set(schema):
         return False
     for key, expected_type in schema.items():
         if key not in result or not isinstance(result[key], expected_type):
+            return False
+        if expected_type is str and not _valid_text(result[key]):
             return False
 
     if 'severity' in result and result['severity'] not in {'LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
@@ -283,12 +297,14 @@ def validate_model_response(action, result):
     }
     evidence_fields = {'evidence'} if action == 'analyze_logs' else set()
     for key, value in result.items():
-        if key in command_fields and not _valid_command_list(value):
+        if key in command_fields and not _valid_command_list(value, allow_legacy_strings=action in {'', 'analyze_logs'}):
             return False
         if key in evidence_fields:
             if not all(_has_exact_keys(item, {'quote', 'significance'})
                        and isinstance(item.get('quote'), str)
-                       and isinstance(item.get('significance'), str) for item in value):
+                       and _valid_text(item.get('quote'), MAX_COMMAND_TEXT_LENGTH)
+                       and _valid_text(item.get('significance')) for item in value)
+                    or len(value) > MAX_RESPONSE_LIST_ITEMS:
                 return False
         elif isinstance(value, list) and key not in command_fields:
             if not _valid_string_list(value):
@@ -304,7 +320,7 @@ def validate_model_response(action, result):
             return False
         if not _has_exact_keys(remediation, {'immediate', 'long_term'}):
             return False
-        if not all(isinstance(overview.get(key), str) for key in ('title', 'service', 'severity', 'timestamp', 'status')):
+        if not all(_valid_text(overview.get(key)) for key in ('title', 'service', 'severity', 'timestamp', 'status')):
             return False
         if overview['severity'] not in {'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
             return False
@@ -315,9 +331,8 @@ def validate_model_response(action, result):
 
     if action == 'generate_runbook' and result['severity'] not in RUNBOOK_SEVERITIES:
         return False
-    if action == 'generate_cli' and (not isinstance(result['service'], str)
-                                   or not result['service'].strip()
-                                   or not result['safety_note'].strip()):
+    if action == 'generate_cli' and (not _valid_text(result['service'])
+                                   or not _valid_text(result['safety_note'])):
         return False
     return True
 
@@ -384,6 +399,8 @@ def lambda_handler(event, context):
 
         action = body.get('action', '')
         action = action.strip() if isinstance(action, str) else ''
+        if action not in {'', 'analyze_logs', 'generate_cli', 'generate_runbook', 'generate_incident_report', 'generate_incident_correlation'}:
+            return response(400, {'error': 'Unsupported action.'})
 
         if action == 'analyze_logs':
             logs = require_string(body, 'logs', True, 20000)
