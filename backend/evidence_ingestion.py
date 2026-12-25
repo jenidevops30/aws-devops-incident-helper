@@ -62,8 +62,11 @@ def _parse_window(event, now):
         raise CollectionError("start_time_ms must be an integer epoch-millisecond value.")
     if isinstance(end_ms, bool) or not isinstance(end_ms, int):
         raise CollectionError("end_time_ms must be an integer epoch-millisecond value.")
-    start = datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc)
-    end = datetime.fromtimestamp(end_ms / 1000, tz=timezone.utc)
+    try:
+        start = datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc)
+        end = datetime.fromtimestamp(end_ms / 1000, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise CollectionError("Requested time window is outside the supported timestamp range.") from exc
     if start >= end or end > now + timedelta(minutes=1) or end - start > MAX_WINDOW:
         raise CollectionError("Requested time window is invalid or exceeds six hours.")
     if start < now - timedelta(days=7):
@@ -139,14 +142,16 @@ def collect_and_attest(event, logs_client=None, secrets_client=None, now=None):
 
     collected = []
     remaining_chars = MAX_SOURCE_CHARS
+    remaining_events = event_limit
     for group in groups:
-        if remaining_chars <= 0:
+        if remaining_chars <= 0 or remaining_events <= 0:
             break
-        lines = _collect_group(logs_client, group, start_ms, end_ms, event_limit, remaining_chars)
+        lines = _collect_group(logs_client, group, start_ms, end_ms, remaining_events, remaining_chars)
         text = "\n".join(lines)
         if text:
             collected.append(text)
-            remaining_chars -= len(text) + (1 if collected[:-1] else 0)
+            remaining_events -= len(lines)
+            remaining_chars -= len(text) + (1 if len(collected) > 1 else 0)
     source_text = "\n".join(collected)
     if not source_text:
         raise CollectionError("No CloudWatch log events were found in the requested window.")
