@@ -122,3 +122,9 @@ class TestEvidenceIngestion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_missing_incident_context_is_rejected(self):
+        self.event.pop("incident", None)
+        with self.assertRaises(CollectionError):
+            collect_and_attest(self.event, self.logs, self.secrets, now=NOW)
