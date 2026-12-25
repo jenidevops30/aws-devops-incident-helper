@@ -7,7 +7,7 @@
 - [x] 3.9.16.3 Move correlation verifier secret retrieval to Secrets Manager
 - [x] 3.9.16.4 Add SAM infrastructure template for non-production deployment
 - [x] 3.9.16.5 Scope producer and verifier IAM permissions
-- [ ] 3.9.16.6 Add local end-to-end integration tests
+- [x] 3.9.16.6 Add local end-to-end integration tests
 - [x] 3.9.16.7 Add deployment, verification, and rollback documentation
 - [ ] 3.9.16.8 Validate IaC and CI
 - [ ] 3.9.16.9 Deploy to non-production and verify live AWS evidence
