@@ -266,6 +266,32 @@ def _valid_command_list(value, allow_legacy_strings=False):
     return True
 
 
+def validate_evidence_integrity(evidence, source_text):
+    """Require every quoted evidence item to be an exact excerpt of supplied source text."""
+    if not isinstance(evidence, list) or not isinstance(source_text, str):
+        return False
+    if len(evidence) > MAX_RESPONSE_LIST_ITEMS:
+        return False
+    for item in evidence:
+        if not _has_exact_keys(item, {'quote', 'significance'}):
+            return False
+        quote = item.get('quote')
+        if not _valid_text(quote, MAX_COMMAND_TEXT_LENGTH):
+            return False
+        if not _valid_text(item.get('significance')) or quote not in source_text:
+            return False
+    return True
+
+
+def validate_confirmed_findings(findings, source_text):
+    """Only permit confirmed claims that appear verbatim in operator-supplied input."""
+    if not isinstance(findings, list) or not isinstance(source_text, str):
+        return False
+    if len(findings) > MAX_RESPONSE_LIST_ITEMS:
+        return False
+    return all(_valid_text(finding, MAX_COMMAND_TEXT_LENGTH) and finding in source_text for finding in findings)
+
+
 def validate_model_response(action, result):
     """Validate top-level and nested model output before returning it to the client."""
     if not isinstance(result, dict):
@@ -446,6 +472,31 @@ def lambda_handler(event, context):
         if not validate_model_response(action, result):
             print(f'Model response schema validation failed for action: {action or "incident"}')
             return response(502, {'error': 'The analysis service returned an invalid response. Please retry.'})
+
+        # Enforce provenance at the response boundary, not only in isolated unit tests.
+        if action == 'analyze_logs':
+            source_text = require_string(body, 'logs', True, 20000)
+            if not validate_evidence_integrity(result.get('evidence', []), source_text):
+                print('Model response evidence provenance validation failed for analyze_logs')
+                return response(502, {'error': 'The analysis service returned evidence that could not be verified against supplied logs.'})
+        elif action == 'generate_incident_correlation':
+            source_text = '\\n'.join(require_string(body, key, False, limit) for key, limit in [
+                ('incident', 10000), ('logs', 12000), ('diagnostics', 10000),
+                ('cli', 8000), ('previous', 8000), ('runbook', 8000)
+            ])
+            if not validate_confirmed_findings(result.get('confirmed_findings', []), source_text):
+                print('Model response confirmed-finding provenance validation failed for generate_incident_correlation')
+                return response(502, {'error': 'The analysis service returned confirmed findings that could not be verified against supplied information.'})
+        elif action == 'generate_incident_report':
+            source_text = '\\n'.join(require_string(body, key, key in {'title', 'description'}, limit) for key, limit in [
+                ('title',160), ('service',100), ('severity',20), ('description',10000),
+                ('analysis',8000), ('logs',10000), ('diagnostic_commands',6000),
+                ('troubleshooting',6000), ('remediation',6000), ('verification',6000),
+                ('runbook',8000), ('timestamp',100)
+            ])
+            if not validate_confirmed_findings(result['root_cause'].get('confirmed', []), source_text):
+                print('Model response confirmed-root-cause provenance validation failed for generate_incident_report')
+                return response(502, {'error': 'The analysis service returned confirmed root causes that could not be verified against supplied information.'})
 
         if action == 'analyze_logs':
             result['aws_commands'] = sanitize_cli_commands(result.get('aws_commands', []))
