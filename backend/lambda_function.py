@@ -230,6 +230,10 @@ def _valid_string_list(value):
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
+def _has_exact_keys(value, expected):
+    return isinstance(value, dict) and set(value) == set(expected)
+
+
 def _valid_command_list(value):
     if not isinstance(value, list):
         return False
@@ -239,7 +243,7 @@ def _valid_command_list(value):
             if not is_read_only_aws_command(item):
                 return False
             continue
-        if not isinstance(item, dict):
+        if not _has_exact_keys(item, {'command', 'description', 'purpose', 'risk'}):
             return False
         if not isinstance(item.get('command'), str) or not is_read_only_aws_command(item['command']):
             return False
@@ -265,6 +269,8 @@ def validate_model_response(action, result):
         'default': {'severity': str, 'summary': str, 'likely_causes': list, 'recommended_checks': list, 'troubleshooting_steps': list, 'remediation': list, 'aws_commands': list}
     }
     schema = schemas.get(action, schemas['default'])
+    if set(result) != set(schema):
+        return False
     for key, expected_type in schema.items():
         if key not in result or not isinstance(result[key], expected_type):
             return False
@@ -280,7 +286,8 @@ def validate_model_response(action, result):
         if key in command_fields and not _valid_command_list(value):
             return False
         if key in evidence_fields:
-            if not all(isinstance(item, dict) and isinstance(item.get('quote'), str)
+            if not all(_has_exact_keys(item, {'quote', 'significance'})
+                       and isinstance(item.get('quote'), str)
                        and isinstance(item.get('significance'), str) for item in value):
                 return False
         elif isinstance(value, list) and key not in command_fields:
@@ -291,6 +298,12 @@ def validate_model_response(action, result):
         overview = result['incident_overview']
         root_cause = result['root_cause']
         remediation = result['remediation']
+        if not _has_exact_keys(overview, {'title', 'service', 'severity', 'timestamp', 'status'}):
+            return False
+        if not _has_exact_keys(root_cause, {'confirmed', 'probable', 'unknown'}):
+            return False
+        if not _has_exact_keys(remediation, {'immediate', 'long_term'}):
+            return False
         if not all(isinstance(overview.get(key), str) for key in ('title', 'service', 'severity', 'timestamp', 'status')):
             return False
         if overview['severity'] not in {'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
