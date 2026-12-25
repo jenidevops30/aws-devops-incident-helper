@@ -884,7 +884,7 @@ class TestLambdaBackend(unittest.TestCase):
         self.assertEqual(result["statusCode"], 502)
         self.assertIn("evidence", json.loads(result["body"])["error"].lower())
 
-    @patch.dict(os.environ, {"EVIDENCE_ATTESTATION_SECRET": "unit-test-secret-with-at-least-32-characters"})
+    @patch("lambda_function.load_evidence_attestation_secret", return_value="unit-test-secret-with-at-least-32-characters")
     @patch.object(lambda_function, "bedrock")
     def test_correlation_handler_rejects_unsupported_confirmed_finding(self, mock_bedrock):
         response_body = {
