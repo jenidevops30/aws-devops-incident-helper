@@ -557,7 +557,8 @@ class TestLambdaBackend(unittest.TestCase):
                 "description": "Inspect instances",
                 "purpose": "Collect instance state",
                 "risk": "READ_ONLY"
-            }]
+            }],
+            "safety_note": "Review commands before execution."
         }
         self.assertTrue(lambda_function.validate_model_response("generate_cli", valid))
 
