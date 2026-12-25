@@ -766,5 +766,66 @@ class TestLambdaBackend(unittest.TestCase):
         self.assertFalse(lambda_function.validate_model_response("analyze_logs", invalid))
 
 
+
+    def test_generator_actions_reject_legacy_command_strings(self):
+        command = "aws ec2 describe-instances --region ap-south-1"
+        cli = {
+            "service": "EC2", "summary": "Inspect instances",
+            "commands": [command], "safety_note": "Review before execution."
+        }
+        runbook = {
+            "runbook_title": "EC2 triage", "incident_overview": "Issue reported.",
+            "severity": "High", "impact": "Impact unknown.", "symptoms": [],
+            "initial_triage": [], "evidence_to_collect": [],
+            "diagnostic_commands": [command], "likely_root_causes": [],
+            "troubleshooting_procedure": [], "remediation": [], "verification": [],
+            "rollback_considerations": [], "prevention": [], "post_incident_checklist": []
+        }
+        correlation = {
+            "summary": "Review required.", "severity": "HIGH",
+            "evidence_relationships": [], "confirmed_findings": [],
+            "probable_findings": [], "possible_findings": [], "unknowns": [],
+            "recommended_checks": [], "troubleshooting_steps": [],
+            "safe_cli_commands": [command], "next_actions": []
+        }
+        self.assertFalse(lambda_function.validate_model_response("generate_cli", cli))
+        self.assertFalse(lambda_function.validate_model_response("generate_runbook", runbook))
+        self.assertFalse(lambda_function.validate_model_response("generate_incident_correlation", correlation))
+
+    def test_legacy_analysis_actions_accept_read_only_command_strings(self):
+        self.assertTrue(lambda_function.validate_model_response("", self.mock_incident_analysis))
+        self.assertTrue(lambda_function.validate_model_response("analyze_logs", self.mock_log_analysis))
+
+    def test_response_contract_rejects_unknown_action(self):
+        self.assertFalse(lambda_function.validate_model_response("unknown_action", self.mock_incident_analysis))
+
+    def test_response_contract_rejects_empty_text_fields(self):
+        invalid = dict(self.mock_incident_analysis)
+        invalid["summary"] = "   "
+        self.assertFalse(lambda_function.validate_model_response("", invalid))
+
+    def test_response_contract_rejects_oversized_text_and_lists(self):
+        oversized_text = dict(self.mock_incident_analysis)
+        oversized_text["summary"] = "x" * (lambda_function.MAX_RESPONSE_TEXT_LENGTH + 1)
+        self.assertFalse(lambda_function.validate_model_response("", oversized_text))
+
+        oversized_list = dict(self.mock_incident_analysis)
+        oversized_list["likely_causes"] = ["cause"] * (lambda_function.MAX_RESPONSE_LIST_ITEMS + 1)
+        self.assertFalse(lambda_function.validate_model_response("", oversized_list))
+
+    def test_response_contract_rejects_empty_log_evidence(self):
+        invalid = dict(self.mock_log_analysis)
+        invalid["evidence"] = [{"quote": " ", "significance": "No useful evidence"}]
+        self.assertFalse(lambda_function.validate_model_response("analyze_logs", invalid))
+
+    @patch.object(lambda_function, "bedrock")
+    def test_handler_rejects_unknown_action_without_calling_bedrock(self, mock_bedrock):
+        result = lambda_function.lambda_handler(
+            {"body": json.dumps({"action": "unknown_action", "incident": "Synthetic incident"})},
+            None
+        )
+        self.assertEqual(result["statusCode"], 400)
+        mock_bedrock.converse.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
