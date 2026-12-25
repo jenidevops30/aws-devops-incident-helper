@@ -194,8 +194,29 @@ def sanitize_correlation_commands(commands):
     return sanitize_cli_commands(commands)
 
 
+def _valid_string_list(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _valid_command_list(value):
+    if not isinstance(value, list):
+        return False
+    for item in value:
+        if not isinstance(item, dict):
+            return False
+        if not isinstance(item.get('command'), str) or not item['command'].strip():
+            return False
+        if not isinstance(item.get('description'), str) or not item['description'].strip():
+            return False
+        if not isinstance(item.get('purpose'), str) or not item['purpose'].strip():
+            return False
+        if item.get('risk') != 'READ_ONLY':
+            return False
+    return True
+
+
 def validate_model_response(action, result):
-    """Reject malformed model payloads before returning them to the client."""
+    """Validate top-level and nested model output before returning it to the client."""
     if not isinstance(result, dict):
         return False
     schemas = {
@@ -210,7 +231,41 @@ def validate_model_response(action, result):
     for key, expected_type in schema.items():
         if key not in result or not isinstance(result[key], expected_type):
             return False
+
     if 'severity' in result and result['severity'] not in {'LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
+        return False
+
+    command_fields = {
+        'aws_commands', 'commands', 'diagnostic_commands', 'safe_cli_commands'
+    }
+    evidence_fields = {'evidence'} if action == 'analyze_logs' else set()
+    for key, value in result.items():
+        if key in command_fields and not _valid_command_list(value):
+            return False
+        if key in evidence_fields:
+            if not all(isinstance(item, dict) and isinstance(item.get('quote'), str)
+                       and isinstance(item.get('significance'), str) for item in value):
+                return False
+        elif isinstance(value, list) and key not in command_fields:
+            if not _valid_string_list(value):
+                return False
+
+    if action == 'generate_incident_report':
+        overview = result['incident_overview']
+        root_cause = result['root_cause']
+        remediation = result['remediation']
+        if not all(isinstance(overview.get(key), str) for key in ('title', 'service', 'severity', 'timestamp', 'status')):
+            return False
+        if overview['severity'] not in {'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
+            return False
+        if not all(_valid_string_list(root_cause.get(key)) for key in ('confirmed', 'probable', 'unknown')):
+            return False
+        if not all(_valid_string_list(remediation.get(key)) for key in ('immediate', 'long_term')):
+            return False
+
+    if action == 'generate_runbook' and result['severity'] not in RUNBOOK_SEVERITIES:
+        return False
+    if action == 'generate_cli' and not isinstance(result['service'], str):
         return False
     return True
 
