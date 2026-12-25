@@ -209,6 +209,7 @@ class TestLambdaBackend(unittest.TestCase):
         sample_logs = (
             "2026-09-13T10:00:00.000Z START RequestId: 11111111-2222-3333-4444-555555555555\n"
             "2026-09-13T10:00:30.123Z Task timed out after 30.00 seconds\n"
+            "HTTPConnectionPool(host='api.internal', port=443): Read timed out.\n"
             "2026-09-13T10:00:30.124Z REPORT RequestId: 11111111 Duration: 30000.00 ms Memory Used: 128 MB"
         )
         event = {
@@ -238,7 +239,14 @@ class TestLambdaBackend(unittest.TestCase):
             }
         }
         event = {
-            "body": json.dumps({"action": "analyze_logs", "logs": "HTTP 502 Bad Gateway from ALB"})
+            "body": json.dumps({
+                "action": "analyze_logs",
+                "logs": (
+                    "HTTP 502 Bad Gateway from ALB\\n"
+                    "2026-09-13T10:00:30.123Z Task timed out after 30.00 seconds\\n"
+                    "HTTPConnectionPool(host='api.internal', port=443): Read timed out."
+                )
+            })
         }
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 200)
