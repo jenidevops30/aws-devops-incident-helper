@@ -113,48 +113,80 @@ RUNBOOK / TROUBLESHOOTING CONTEXT:\n{runbook}
 '''
 
 
-READ_ONLY_OPERATION_PREFIXES = (
-    'describe-', 'get-', 'list-', 'head-', 'lookup-', 'filter-', 'tail'
-)
-READ_ONLY_EXACT_OPERATIONS = {'ls', 'wait'}  # AWS CLI read-only listing / state waiters
+# Explicit operation allowlist. This is intentionally narrower than AWS CLI's full
+# command surface; new operations must be reviewed and added with tests.
+READ_ONLY_OPERATIONS = {
+    ("ec2", "describe-instances"): {"--instance-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-security-groups"): {"--group-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-network-interfaces"): {"--network-interface-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-route-tables"): {"--route-table-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-subnets"): {"--subnet-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("ec2", "describe-vpcs"): {"--vpc-ids", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager", "--no-paginate"},
+    ("elbv2", "describe-target-health"): {"--target-group-arn", "--targets", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("elbv2", "describe-load-balancers"): {"--load-balancer-arns", "--names", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("elbv2", "describe-target-groups"): {"--target-group-arns", "--load-balancer-arn", "--names", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("lambda", "get-function-configuration"): {"--function-name", "--qualifier", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("lambda", "get-function"): {"--function-name", "--qualifier", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("logs", "describe-log-streams"): {"--log-group-name", "--log-group-identifier", "--order-by", "--descending", "--limit", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("logs", "filter-log-events"): {"--log-group-name", "--log-group-identifier", "--log-stream-names", "--start-time", "--end-time", "--filter-pattern", "--limit", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("logs", "get-log-events"): {"--log-group-name", "--log-group-identifier", "--log-stream-name", "--start-time", "--end-time", "--limit", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("logs", "tail"): {"--since", "--follow", "--format", "--filter-pattern", "--region", "--profile", "--no-cli-pager"},
+    ("rds", "describe-db-instances"): {"--db-instance-identifier", "--filters", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("ecs", "describe-services"): {"--cluster", "--services", "--include", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("ecs", "list-tasks"): {"--cluster", "--service-name", "--desired-status", "--family", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("cloudwatch", "describe-alarms"): {"--alarm-names", "--alarm-name-prefix", "--state-value", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("cloudwatch", "get-metric-statistics"): {"--namespace", "--metric-name", "--dimensions", "--start-time", "--end-time", "--period", "--statistics", "--extended-statistics", "--unit", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("s3api", "head-bucket"): {"--bucket", "--expected-bucket-owner", "--region", "--profile", "--no-cli-pager"},
+    ("s3api", "list-objects-v2"): {"--bucket", "--prefix", "--delimiter", "--max-keys", "--continuation-token", "--query", "--output", "--region", "--profile", "--no-cli-pager"},
+    ("sts", "get-caller-identity"): {"--query", "--output", "--region", "--profile", "--no-cli-pager"},
+}
+BOOLEAN_FLAGS = {"--no-cli-pager", "--no-paginate", "--descending", "--follow"}
 
 
 def is_read_only_aws_command(command):
-    """Accept only a single AWS CLI read-only operation with complete flag values."""
+    """Validate one explicitly allowlisted AWS CLI operation and its option names."""
     if not isinstance(command, str) or not command.strip():
         return False
-    if any(token in command for token in (';', '|', '&', '`', '$(', '\n', '\r')):
+    # Reject shell syntax, control characters, redirection and command substitution.
+    if any(ch in command for ch in (";", "|", "&", "`", "$", "(", ")", "<", ">", "\\", "\n", "\r")):
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in command):
         return False
     try:
         parts = shlex.split(command)
     except ValueError:
         return False
-    if len(parts) < 3 or parts[0] != 'aws':
+    if len(parts) < 3 or parts[0] != "aws":
         return False
     service, operation = parts[1], parts[2]
-    if not service.replace('-', '').isalnum():
-        return False
-    if operation not in READ_ONLY_EXACT_OPERATIONS and not operation.startswith(READ_ONLY_OPERATION_PREFIXES):
+    allowed_flags = READ_ONLY_OPERATIONS.get((service, operation))
+    if allowed_flags is None:
         return False
 
+    positional_allowed = (service, operation) == ("logs", "tail")
+    positional_seen = False
     seen_flags = set()
-    boolean_flags = {'--no-cli-pager', '--no-paginate', '--debug', '--descending'}
     index = 3
     while index < len(parts):
         token = parts[index]
-        if token.startswith('--'):
-            flag = token.split('=', 1)[0]
-            if flag in seen_flags:
+        if token.startswith("--"):
+            flag = token.split("=", 1)[0]
+            if flag not in allowed_flags or flag in seen_flags:
                 return False
             seen_flags.add(flag)
-            if '=' in token:
-                if not token.split('=', 1)[1]:
+            if "=" in token:
+                value = token.split("=", 1)[1]
+                if not value:
                     return False
-            elif flag not in boolean_flags:
-                if index + 1 >= len(parts) or parts[index + 1].startswith('--'):
+            elif flag not in BOOLEAN_FLAGS:
+                if index + 1 >= len(parts) or parts[index + 1].startswith("-"):
                     return False
                 index += 1
-        elif token.startswith('-'):
+        elif token.startswith("-"):
+            return False
+        elif positional_allowed and not positional_seen:
+            positional_seen = True
+        else:
             return False
         index += 1
     return True
