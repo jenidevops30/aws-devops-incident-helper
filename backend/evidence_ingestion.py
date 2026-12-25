@@ -131,6 +131,9 @@ def collect_and_attest(event, logs_client=None, secrets_client=None, now=None):
     allowed = _allowed_log_groups()
     groups = _requested_groups(event, allowed)
     start_ms, end_ms = _parse_window(event, reference)
+    incident = event.get("incident")
+    if not isinstance(incident, str) or not incident.strip() or len(incident) > 10000:
+        raise CollectionError("incident must be a non-empty string of at most 10000 characters.")
     event_limit = event.get("max_events", MAX_EVENTS)
     if isinstance(event_limit, bool) or not isinstance(event_limit, int) or not 1 <= event_limit <= MAX_EVENTS:
         raise CollectionError("max_events must be between 1 and 500.")
@@ -162,6 +165,7 @@ def collect_and_attest(event, logs_client=None, secrets_client=None, now=None):
     signature = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
     return {
         "action": "generate_incident_correlation",
+        "incident": incident.strip(),
         "logs": source_text,
         "evidence_attestations": {
             "logs": {"observed_at": observed_at, "signature": signature}
