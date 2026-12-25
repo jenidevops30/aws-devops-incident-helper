@@ -209,6 +209,7 @@ class TestLambdaBackend(unittest.TestCase):
         sample_logs = (
             "2026-09-13T10:00:00.000Z START RequestId: 11111111-2222-3333-4444-555555555555\n"
             "2026-09-13T10:00:30.123Z Task timed out after 30.00 seconds\n"
+            "HTTPConnectionPool(host='api.internal', port=443): Read timed out.\n"
             "2026-09-13T10:00:30.124Z REPORT RequestId: 11111111 Duration: 30000.00 ms Memory Used: 128 MB"
         )
         event = {
@@ -238,7 +239,14 @@ class TestLambdaBackend(unittest.TestCase):
             }
         }
         event = {
-            "body": json.dumps({"action": "analyze_logs", "logs": "HTTP 502 Bad Gateway from ALB"})
+            "body": json.dumps({
+                "action": "analyze_logs",
+                "logs": (
+                    "HTTP 502 Bad Gateway from ALB\\n"
+                    "2026-09-13T10:00:30.123Z Task timed out after 30.00 seconds\\n"
+                    "HTTPConnectionPool(host='api.internal', port=443): Read timed out."
+                )
+            })
         }
         res = lambda_function.lambda_handler(event, None)
         self.assertEqual(res["statusCode"], 200)
@@ -858,6 +866,38 @@ class TestLambdaBackend(unittest.TestCase):
         )
         self.assertEqual(result["statusCode"], 400)
         mock_bedrock.converse.assert_not_called()
+
+    def test_confirmed_findings_require_verbatim_source_support(self):
+        source = "The target returned HTTP 502. The instance status check passed."
+        self.assertTrue(lambda_function.validate_confirmed_findings(["The target returned HTTP 502."], source))
+        self.assertFalse(lambda_function.validate_confirmed_findings(["The database is corrupted."], source))
+        self.assertFalse(lambda_function.validate_confirmed_findings(["The target returned HTTP 503."], source))
+
+    @patch.object(lambda_function, "bedrock")
+    def test_analyze_logs_handler_rejects_fabricated_evidence_quote(self, mock_bedrock):
+        response_body = dict(self.mock_log_analysis)
+        response_body["evidence"] = [{"quote": "DATABASE CORRUPTION CONFIRMED", "significance": "Claims database corruption."}]
+        mock_bedrock.converse.return_value = {"output": {"message": {"content": [{"text": json.dumps(response_body)}]}}}
+        result = lambda_function.lambda_handler({"body": json.dumps({
+            "action": "analyze_logs", "logs": "ERROR connection timed out while calling upstream"
+        })}, None)
+        self.assertEqual(result["statusCode"], 502)
+        self.assertIn("evidence", json.loads(result["body"])["error"].lower())
+
+    @patch.object(lambda_function, "bedrock")
+    def test_correlation_handler_rejects_unsupported_confirmed_finding(self, mock_bedrock):
+        response_body = {
+            "summary": "The supplied incident reports a 502.", "severity": "HIGH",
+            "evidence_relationships": [], "confirmed_findings": ["The database is corrupted."],
+            "probable_findings": [], "possible_findings": [], "unknowns": [],
+            "recommended_checks": [], "troubleshooting_steps": [], "safe_cli_commands": [], "next_actions": []
+        }
+        mock_bedrock.converse.return_value = {"output": {"message": {"content": [{"text": json.dumps(response_body)}]}}}
+        result = lambda_function.lambda_handler({"body": json.dumps({
+            "action": "generate_incident_correlation", "incident": "Application returns HTTP 502."
+        })}, None)
+        self.assertEqual(result["statusCode"], 502)
+        self.assertIn("confirmed findings", json.loads(result["body"])["error"])
 
 if __name__ == "__main__":
     unittest.main()
