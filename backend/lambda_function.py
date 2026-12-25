@@ -11,6 +11,17 @@ class ModelResponseError(Exception):
 REGION = os.environ.get('AWS_REGION', 'ap-south-1')
 MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'apac.amazon.nova-lite-v1:0')
 bedrock = boto3.client('bedrock-runtime', region_name=REGION)
+secretsmanager = boto3.client('secretsmanager', region_name=REGION)
+
+
+def load_evidence_attestation_secret():
+    """Load the shared signing key from Secrets Manager, never from a caller or frontend."""
+    secret_arn = os.environ.get("EVIDENCE_ATTESTATION_SECRET_ARN", "").strip()
+    if not secret_arn:
+        return ""
+    result = secretsmanager.get_secret_value(SecretId=secret_arn)
+    secret = result.get("SecretString", "")
+    return secret if isinstance(secret, str) and len(secret) >= 32 else ""
 
 DESTRUCTIVE_COMMAND_KEYWORDS = [
     'terminate-', 'delete-', ' rm ', ' rm\t', ' rb ', 'drop-', 'purge-', 'destroy-',
@@ -504,10 +515,16 @@ def lambda_handler(event, context):
             for source_name, attestation in evidence_attestations.items():
                 if source_name not in {"logs", "diagnostics", "cli"} or not isinstance(attestation, dict) or set(attestation) != {"observed_at", "signature"} or not _valid_text(attestation.get("observed_at"), 64) or not _valid_text(attestation.get("signature"), 64):
                     return response(400, {"error": "Each evidence attestation must contain observed_at and a SHA-256 HMAC signature."})
-            attestation_secret = os.environ.get("EVIDENCE_ATTESTATION_SECRET", "")
-            if result.get("confirmed_findings") and len(attestation_secret) < 32:
-                print("Evidence attestation secret is missing or too short; refusing confirmed findings.")
-                return response(503, {"error": "Authenticated evidence verification is not configured. Confirmed findings are temporarily unavailable."})
+            attestation_secret = ""
+            if result.get("confirmed_findings"):
+                try:
+                    attestation_secret = load_evidence_attestation_secret()
+                except Exception as exc:
+                    print(f"Evidence attestation secret retrieval failed: {type(exc).__name__}")
+                    return response(503, {"error": "Authenticated evidence verification is temporarily unavailable."})
+                if len(attestation_secret) < 32:
+                    print("Evidence attestation secret is missing or too short; refusing confirmed findings.")
+                    return response(503, {"error": "Authenticated evidence verification is not configured. Confirmed findings are temporarily unavailable."})
             evidence_metadata = verify_evidence_attestations(
                 sources, evidence_attestations, attestation_secret
             )
