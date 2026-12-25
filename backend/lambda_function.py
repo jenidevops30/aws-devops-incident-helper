@@ -2,7 +2,7 @@ import json
 import os
 import shlex
 import boto3
-from evidence_confidence import classify_evidence_confidence
+from evidence_confidence import classify_correlation_findings
 
 class ModelResponseError(Exception):
     pass
@@ -484,17 +484,35 @@ def lambda_handler(event, context):
                 print('Model response evidence provenance validation failed for analyze_logs')
                 return response(502, {'error': 'The analysis service returned evidence that could not be verified against supplied logs.'})
         elif action == 'generate_incident_correlation':
-            source_text = "\\n".join(require_string(body, key, False, limit) for key, limit in [
-                ("logs", 12000), ("diagnostics", 10000), ("cli", 8000)
-            ])
-            if not all(
-                classify_evidence_confidence(
-                    finding, [{"quote": finding}], source_text, source_kind="raw_log"
-                )["classification"] == "CONFIRMED"
-                for finding in result.get("confirmed_findings", [])
+            sources = {
+                "logs": require_string(body, "logs", False, 12000),
+                "diagnostics": require_string(body, "diagnostics", False, 10000),
+                "cli": require_string(body, "cli", False, 8000)
+            }
+            evidence_metadata = body.get("evidence_metadata", {})
+            contradictory_evidence = body.get("contradictory_evidence", [])
+            if not isinstance(evidence_metadata, dict) or not isinstance(contradictory_evidence, list):
+                return response(400, {"error": "Evidence metadata and contradictory evidence must use the documented object/list formats."})
+            if any(
+                not isinstance(item, dict) or set(item) != {"finding", "source", "quote"}
+                or item.get("source") not in {"logs", "diagnostics", "cli"}
+                or not _valid_text(item.get("finding"), MAX_COMMAND_TEXT_LENGTH)
+                or not _valid_text(item.get("quote"), MAX_COMMAND_TEXT_LENGTH)
+                for item in contradictory_evidence
             ):
-                print('Model response confirmed-finding provenance validation failed for generate_incident_correlation')
-                return response(502, {'error': 'The analysis service returned confirmed findings that could not be verified against supplied information.'})
+                return response(400, {"error": "Contradictory evidence records must contain finding, source, and an exact quote."})
+            for source_name, metadata in evidence_metadata.items():
+                if source_name not in {"logs", "diagnostics", "cli"} or not isinstance(metadata, dict) or set(metadata) != {"observed_at"} or not _valid_text(metadata.get("observed_at"), 64):
+                    return response(400, {"error": "Evidence metadata must map logs, diagnostics, or cli to an observed_at ISO-8601 timestamp."})
+            decisions = classify_correlation_findings(
+                result.get("confirmed_findings", []), sources,
+                evidence_metadata=evidence_metadata,
+                contradictory_evidence=contradictory_evidence
+            )
+            if any(item["classification"] != "CONFIRMED" for item in decisions):
+                print("Model response confirmed-finding confidence validation failed for generate_incident_correlation")
+                return response(502, {"error": "The analysis service returned confirmed findings without fresh, directly supporting evidence or with contradictory evidence. Supply timestamped evidence and review the finding."})
+            result["finding_confidence"] = decisions
         elif action == 'generate_incident_report':
             source_text = '\\n'.join(require_string(body, key, key in {'title', 'description'}, limit) for key, limit in [
                 ('title',160), ('service',100), ('severity',20), ('description',10000),
