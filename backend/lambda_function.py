@@ -2,6 +2,7 @@ import json
 import os
 import shlex
 import boto3
+from evidence_confidence import classify_evidence_confidence
 
 class ModelResponseError(Exception):
     pass
@@ -483,7 +484,7 @@ def lambda_handler(event, context):
                 print('Model response evidence provenance validation failed for analyze_logs')
                 return response(502, {'error': 'The analysis service returned evidence that could not be verified against supplied logs.'})
         elif action == 'generate_incident_correlation':
-            source_text = '\\\\n'.join(require_string(body, key, False, limit) for key, limit in [\n                ('logs', 12000), ('diagnostics', 10000), ('cli', 8000)\n            ])\n            if not validate_confirmed_findings(result.get('confirmed_findings', []), source_text):
+            source_text = '\\\\n'.join(require_string(body, key, False, limit) for key, limit in [\n                ('logs', 12000), ('diagnostics', 10000), ('cli', 8000)\n            ])\n            if not all(\n                classify_evidence_confidence(\n                    finding, [{'quote': finding}], source_text, source_kind='raw_log'\n                )['classification'] == 'CONFIRMED'\n                for finding in result.get('confirmed_findings', [])\n            ):
                 print('Model response confirmed-finding provenance validation failed for generate_incident_correlation')
                 return response(502, {'error': 'The analysis service returned confirmed findings that could not be verified against supplied information.'})
         elif action == 'generate_incident_report':
