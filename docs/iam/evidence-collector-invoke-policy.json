@@ -1,0 +1,11 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeOnlyTheEvidenceCollector",
+      "Effect": "Allow",
+      "Action": ["lambda:InvokeFunction"],
+      "Resource": "arn:aws:lambda:ap-south-1:123456789012:function:aws-devops-incident-helper-evidence-nonprod-evidence-collector"
+    }
+  ]
+}
