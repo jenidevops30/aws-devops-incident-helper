@@ -202,9 +202,14 @@ def _valid_command_list(value):
     if not isinstance(value, list):
         return False
     for item in value:
+        # Legacy analysis actions return command strings; newer generators return objects.
+        if isinstance(item, str):
+            if not is_read_only_aws_command(item):
+                return False
+            continue
         if not isinstance(item, dict):
             return False
-        if not isinstance(item.get('command'), str) or not item['command'].strip():
+        if not isinstance(item.get('command'), str) or not is_read_only_aws_command(item['command']):
             return False
         if not isinstance(item.get('description'), str) or not item['description'].strip():
             return False
