@@ -28,18 +28,28 @@ explicit approval.
 
 ## Isolation and controls
 
+### Phase 3.9.24 changes
+
+- Removed the CloudWatch dashboard resource to avoid a recurring dashboard charge.
+- Removed the policy attachment to `aws-devops-incident-helper-lambda-role`.
+- The production collector retains its own execution role and exact log-group allowlist.
+- Production verifier access is intentionally not granted yet; a dedicated production verifier role/function and its scoped secret policy remain a deployment prerequisite.
+- These are repository-template changes only. No AWS resources were created or modified by this phase.
+
+
 The production stack is separate from the non-production stack. It creates:
 - A production-only Secrets Manager secret with a generated 64-character value.
 - A dedicated collector execution role.
 - A collector restricted to the exact approved log-group ARN above.
 - A SAM-managed immutable Lambda version and `production` alias.
 - CloudWatch error and throttle alarms.
-- A CloudWatch operations dashboard.
+- No CloudWatch dashboard; this avoids the standard dashboard charge outside applicable free allowances.
 
-The template also grants the existing correlation Lambda role read access to
-the production secret. The correlation Lambda must be configured with the
-resulting `EVIDENCE_ATTESTATION_SECRET_ARN` before it can verify production
-evidence. Do not copy the non-production secret or its ARN into production.
+The template deliberately does not grant the existing correlation Lambda role
+access to the production secret. This avoids coupling production permissions to
+the shared/non-production verifier role. A separate production verifier role
+and execution path must be provisioned and tested before production evidence
+can be accepted. Do not copy the non-production secret or its ARN into production.
 
 ## Remaining pre-deployment inputs
 
@@ -106,11 +116,11 @@ claim automated rollback until a tested rollback procedure is implemented.
 
 ## Monitoring
 
-The stack creates alarms for collector errors and throttles and a dashboard for
-invocations, errors, throttles and duration. Before enabling traffic, confirm
-that alarms are visible and, when an SNS topic is supplied, notifications reach
-the intended operational channel. Correlation Lambda alarms should be added
-after verifying its alias and deployment configuration.
+The stack creates alarms for collector errors and throttles. No dashboard is
+created. Before enabling traffic, confirm that alarms are visible and, when an
+SNS topic is supplied, notifications reach the intended operational channel.
+Correlation Lambda alarms should be added after verifying its dedicated
+production verifier alias and deployment configuration.
 
 ## Acceptance checklist
 
@@ -130,7 +140,7 @@ after verifying its alias and deployment configuration.
 - [ ] Dedicated production OIDC role exists and is least-privilege. Live IAM
   inspection confirms `aws-devops-incident-helper-production-deployer` is absent.
 - [ ] GitHub production environment approval gate is configured and verified.
-- [ ] CloudWatch alarms and dashboard verified.
+- [ ] CloudWatch alarms verified; no dashboard resource is created.
 - [ ] Failed-deployment alias rollback tested.
 - [ ] Valid evidence accepted; tampered evidence and unapproved groups rejected.
 - [ ] Production traffic enabled only after all preceding checks pass.
