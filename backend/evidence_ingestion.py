@@ -28,6 +28,7 @@ _AWS_CONFIG = Config(
 )
 _logs_client = None
 _secrets_client = None
+_lambda_client = None
 
 
 class CollectionError(Exception):
@@ -35,13 +36,15 @@ class CollectionError(Exception):
 
 
 def _clients():
-    global _logs_client, _secrets_client
+    global _logs_client, _secrets_client, _lambda_client
     region = os.environ.get("AWS_REGION", "ap-south-1")
     if _logs_client is None:
         _logs_client = boto3.client("logs", region_name=region, config=_AWS_CONFIG)
     if _secrets_client is None:
         _secrets_client = boto3.client("secretsmanager", region_name=region, config=_AWS_CONFIG)
-    return _logs_client, _secrets_client
+    if _lambda_client is None:
+        _lambda_client = boto3.client("lambda", region_name=region, config=_AWS_CONFIG)
+    return _logs_client, _secrets_client, _lambda_client
 
 
 def _allowed_log_groups():
@@ -139,7 +142,7 @@ def collect_and_attest(event, logs_client=None, secrets_client=None, now=None):
         raise CollectionError("max_events must be between 1 and 500.")
 
     if logs_client is None or secrets_client is None:
-        default_logs, default_secrets = _clients()
+        default_logs, default_secrets, _ = _clients()
         logs_client = logs_client or default_logs
         secrets_client = secrets_client or default_secrets
 
@@ -173,13 +176,43 @@ def collect_and_attest(event, logs_client=None, secrets_client=None, now=None):
     }
 
 
+def _route_to_verifier(payload, lambda_client=None):
+    """Invoke only the configured verifier alias; never fall back on failure."""
+    target = os.environ.get("EVIDENCE_VERIFIER_FUNCTION_ARN", "").strip()
+    if not target:
+        return None
+    if lambda_client is None:
+        _, _, lambda_client = _clients()
+    result = lambda_client.invoke(
+        FunctionName=target, InvocationType="RequestResponse",
+        Payload=json.dumps(payload).encode("utf-8"),
+    )
+    response_payload = result.get("Payload")
+    if result.get("FunctionError") or response_payload is None:
+        raise CollectionError("Production evidence verifier invocation failed.")
+    try:
+        decoded = json.loads(response_payload.read().decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CollectionError("Production evidence verifier returned an invalid response.") from exc
+    if not isinstance(decoded, dict) or not isinstance(decoded.get("statusCode"), int):
+        raise CollectionError("Production evidence verifier returned an invalid response.")
+    return decoded
+
+
 def lambda_handler(event, context):
-    """Lambda entry point; invocation authorization is enforced by AWS IAM."""
+    """Collect evidence and synchronously route it to the configured verifier alias."""
     try:
         body = event
         if isinstance(event, dict) and isinstance(event.get("body"), str):
             body = json.loads(event["body"])
         result = collect_and_attest(body)
+        verifier_result = _route_to_verifier(result)
+        if verifier_result is not None:
+            return {
+                "statusCode": verifier_result["statusCode"],
+                "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
+                "body": verifier_result.get("body", "{}"),
+            }
         return {
             "statusCode": 200,
             "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},

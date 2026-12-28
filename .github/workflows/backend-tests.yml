@@ -40,7 +40,17 @@ jobs:
         run: python -m pip install cfn-lint
 
       - name: Lint evidence collector infrastructure
-        run: cfn-lint infra/evidence-collector.yaml
+        run: |
+          cfn-lint infra/evidence-collector.yaml infra/evidence-collector-production.yaml
+
+      - name: Install AWS SAM CLI
+        uses: aws-actions/setup-sam@v2
+
+      - name: Validate and build production SAM template
+        run: |
+          set -euo pipefail
+          sam validate --lint --template-file infra/evidence-collector-production.yaml
+          sam build --template-file infra/evidence-collector-production.yaml
 
       - name: Run backend unit tests
         working-directory: backend

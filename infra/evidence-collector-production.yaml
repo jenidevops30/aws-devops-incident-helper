@@ -1,0 +1,208 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Isolated production evidence collector with generated HMAC secret, least-privilege access, alias, and alarms.
+
+Parameters:
+  AllowedLogGroupNames:
+    Type: CommaDelimitedList
+    Description: Exact approved production CloudWatch log group names (maximum five).
+  AllowedLogGroupArns:
+    Type: CommaDelimitedList
+    Description: Matching exact log-group ARNs with :* suffix; no wildcards beyond the suffix.
+  AlarmNotificationTopicArn:
+    Type: String
+    Default: ""
+    Description: Optional SNS topic ARN for production alarms.
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [14, 30, 60, 90, 120, 180, 365]
+  BedrockModelId:
+    Type: String
+    Default: apac.amazon.nova-lite-v1:0
+    Description: Exact Bedrock model or inference profile ID used by the production verifier.
+  BedrockModelArn:
+    Type: String
+    Description: Exact IAM resource ARN for the approved Bedrock model or inference profile.
+
+Conditions:
+  HasAlarmTopic: !Not [!Equals [!Ref AlarmNotificationTopicArn, ""]]
+
+Resources:
+  ProductionEvidenceAttestationSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}/evidence-attestation"
+      Description: Production-only HMAC signing secret for evidence provenance.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+      Tags:
+        - Key: Environment
+          Value: production
+        - Key: Application
+          Value: aws-devops-incident-helper
+
+  EvidenceCollectorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-evidence-collector"
+      RetentionInDays: !Ref LogRetentionDays
+
+  EvidenceCollectorExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ProductionEvidenceCollectorLeastPrivilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOnlyApprovedProductionLogGroups
+                Effect: Allow
+                Action: logs:FilterLogEvents
+                Resource: !Ref AllowedLogGroupArns
+              - Sid: ReadProductionAttestationSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ProductionEvidenceAttestationSecret
+              - Sid: InvokeProductionVerifierAlias
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-verifier:production"
+              - Sid: WriteOwnExecutionLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-evidence-collector:log-stream:*"
+
+  ProductionEvidenceCollector:
+    Type: AWS::Serverless::Function
+    DependsOn: EvidenceCollectorLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-evidence-collector"
+      Runtime: python3.11
+      Handler: evidence_ingestion.lambda_handler
+      CodeUri: ../backend/
+      Timeout: 30
+      MemorySize: 256
+      Architectures: [arm64]
+      Role: !GetAtt EvidenceCollectorExecutionRole.Arn
+      AutoPublishAlias: production
+      Environment:
+        Variables:
+          EVIDENCE_LOG_GROUP_ALLOWLIST: !Join [",", !Ref AllowedLogGroupNames]
+          EVIDENCE_ATTESTATION_SECRET_ARN: !Ref ProductionEvidenceAttestationSecret
+          EVIDENCE_VERIFIER_FUNCTION_ARN: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-verifier:production"
+
+  ProductionVerifierLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-verifier"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ProductionVerifierExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ProductionEvidenceVerifierLeastPrivilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOnlyProductionAttestationSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ProductionEvidenceAttestationSecret
+              - Sid: InvokeOnlyApprovedBedrockModel
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Ref BedrockModelArn
+              - Sid: WriteOwnExecutionLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-verifier:log-stream:*"
+
+  ProductionEvidenceVerifier:
+    Type: AWS::Serverless::Function
+    DependsOn: ProductionVerifierLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-verifier"
+      Runtime: python3.11
+      Handler: lambda_function.lambda_handler
+      CodeUri: ../backend/
+      Timeout: 30
+      MemorySize: 256
+      Architectures: [arm64]
+      Role: !GetAtt ProductionVerifierExecutionRole.Arn
+      AutoPublishAlias: production
+      Environment:
+        Variables:
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          EVIDENCE_ATTESTATION_SECRET_ARN: !Ref ProductionEvidenceAttestationSecret
+
+  CollectorErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Production evidence collector errors detected.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProductionEvidenceCollector
+        - Name: Resource
+          Value: !Sub "${ProductionEvidenceCollector}:production"
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+
+  CollectorThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Production evidence collector throttles detected.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProductionEvidenceCollector
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+
+Outputs:
+  ProductionCollectorFunctionName:
+    Value: !Ref ProductionEvidenceCollector
+  ProductionCollectorAliasArn:
+    Value: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionEvidenceCollector}:production"
+  ProductionAttestationSecretArn:
+    Value: !Ref ProductionEvidenceAttestationSecret
+  ProductionVerifierFunctionName:
+    Value: !Ref ProductionEvidenceVerifier
+  ProductionVerifierAliasArn:
+    Value: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionEvidenceVerifier}:production"
+  ProductionVerifierExecutionRoleArn:
+    Value: !GetAtt ProductionVerifierExecutionRole.Arn
