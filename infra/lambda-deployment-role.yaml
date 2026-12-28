@@ -3,7 +3,7 @@ Description: Dedicated GitHub Actions OIDC role for controlled deployment of the
 Parameters:
   GitHubOIDCSubject:
     Type: String
-    Default: "repo:jenidevops30@165015058/aws-devops-incident-helper@1367443958:ref:refs/heads/main"
+    Default: "repo:jenidevops30@165015058/aws-devops-incident-helper@1367443958:environment:production"
     Description: Exact GitHub OIDC subject claim allowed to assume the deployment role.
   LambdaFunctionName:
     Type: String
@@ -27,7 +27,7 @@ Resources:
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
-          - Sid: GitHubActionsMainBranchOnly
+          - Sid: GitHubActionsProductionEnvironmentOnly
             Effect: Allow
             Principal:
               Federated: !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
@@ -52,6 +52,7 @@ Resources:
                   - lambda:UpdateFunctionCode
                   - lambda:GetFunction
                   - lambda:GetFunctionConfiguration
+                  - lambda:InvokeFunction
                 Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${LambdaFunctionName}"
 Outputs:
   DeploymentRoleArn:
