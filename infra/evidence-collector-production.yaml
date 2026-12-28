@@ -72,6 +72,10 @@ Resources:
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref ProductionEvidenceAttestationSecret
+              - Sid: InvokeProductionVerifierAlias
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-verifier:production"
               - Sid: WriteOwnExecutionLogs
                 Effect: Allow
                 Action:
@@ -96,7 +100,7 @@ Resources:
         Variables:
           EVIDENCE_LOG_GROUP_ALLOWLIST: !Join [",", !Ref AllowedLogGroupNames]
           EVIDENCE_ATTESTATION_SECRET_ARN: !Ref ProductionEvidenceAttestationSecret
-
+          EVIDENCE_VERIFIER_FUNCTION_ARN: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-verifier:production"
 
   ProductionVerifierLogGroup:
     Type: AWS::Logs::LogGroup
