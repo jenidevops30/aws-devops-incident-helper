@@ -116,15 +116,19 @@ after verifying its alias and deployment configuration.
 
 - [x] Production source log group explicitly approved.
 - [x] Production correlation Lambda name and current role identified.
-- [x] SAM template passes validation and build in Backend Tests run #77
-  (commit `b25133f4af5f0a18f7b6dc433894bb6689fa4ed5`).
+- [x] CloudFormation lint, SAM validation/build, backend unit tests, and
+  Lambda package verification passed in Backend Tests run #80
+  (commit `65726aee55498b034f291e6d71d33886623a4736`).
 - [ ] Change set reviewed; non-production resources unaffected.
-- [ ] Production stack deployed successfully.
+- [ ] Production stack deployed successfully. Live CloudFormation inspection
+  confirms the production stack does not yet exist.
 - [ ] Production HMAC secret is distinct from non-production.
 - [ ] Collector IAM policy permits only the approved log group and production secret.
 - [ ] Production correlation verifier reads the production secret.
 - [ ] Collector and correlation production aliases point to verified versions.
-- [ ] Dedicated production OIDC role exists and is least-privilege.
+  Live inspection confirms the correlation function currently has no aliases.
+- [ ] Dedicated production OIDC role exists and is least-privilege. Live IAM
+  inspection confirms `aws-devops-incident-helper-production-deployer` is absent.
 - [ ] GitHub production environment approval gate is configured and verified.
 - [ ] CloudWatch alarms and dashboard verified.
 - [ ] Failed-deployment alias rollback tested.
