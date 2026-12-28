@@ -66,15 +66,19 @@ jobs:
 
       - name: Create non-executing change set
         if: inputs.operation == 'create-change-set'
+        env:
+          PRODUCTION_ARTIFACT_BUCKET: ${{ vars.PRODUCTION_ARTIFACT_BUCKET }}
+          PRODUCTION_BEDROCK_MODEL_ARN: ${{ vars.PRODUCTION_BEDROCK_MODEL_ARN }}
         run: |
           set -euo pipefail
-          test -n "${{ vars.PRODUCTION_ARTIFACT_BUCKET }}"
-          test -n "${{ vars.PRODUCTION_BEDROCK_MODEL_ARN }}"
+          test -n "$PRODUCTION_ARTIFACT_BUCKET"
+          test -n "$PRODUCTION_BEDROCK_MODEL_ARN"
+          [[ "$PRODUCTION_BEDROCK_MODEL_ARN" =~ ^arn:aws[a-zA-Z-]*:bedrock:[a-z0-9-]+:[0-9]{12}:(inference-profile|application-inference-profile)/[A-Za-z0-9._:-]+$|^arn:aws[a-zA-Z-]*:bedrock:[a-z0-9-]+::foundation-model/[A-Za-z0-9._:-]+$ ]] || { echo "Invalid Bedrock model or inference-profile ARN." >&2; exit 1; }
           sam validate --lint --template-file infra/evidence-collector-production.yaml
           sam build --template-file infra/evidence-collector-production.yaml
           aws cloudformation package \
             --template-file .aws-sam/build/template.yaml \
-            --s3-bucket "${{ vars.PRODUCTION_ARTIFACT_BUCKET }}" \
+            --s3-bucket "$PRODUCTION_ARTIFACT_BUCKET" \
             --s3-prefix phase-3-9-22 \
             --output-template-file /tmp/production-packaged.yaml
 
@@ -93,7 +97,7 @@ jobs:
             --parameters \
               ParameterKey=AllowedLogGroupNames,ParameterValue="$APPROVED_LOG_GROUP" \
               ParameterKey=AllowedLogGroupArns,ParameterValue="$APPROVED_LOG_GROUP_ARN" \
-              ParameterKey=BedrockModelArn,ParameterValue="${{ vars.PRODUCTION_BEDROCK_MODEL_ARN }}" \
+              ParameterKey=BedrockModelArn,ParameterValue="$PRODUCTION_BEDROCK_MODEL_ARN" \
               ParameterKey=LogRetentionDays,ParameterValue=30
 
           if ! aws cloudformation wait change-set-create-complete \
