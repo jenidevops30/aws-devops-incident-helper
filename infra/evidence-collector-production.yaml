@@ -1,0 +1,196 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Isolated production evidence collector with generated HMAC secret, least-privilege access, alias, alarms, and dashboard.
+
+Parameters:
+  AllowedLogGroupNames:
+    Type: CommaDelimitedList
+    Description: Exact approved production CloudWatch log group names (maximum five).
+  AllowedLogGroupArns:
+    Type: CommaDelimitedList
+    Description: Matching exact log-group ARNs with :* suffix; no wildcards beyond the suffix.
+  CorrelationVerifierRoleName:
+    Type: String
+    Description: Existing production correlation Lambda execution role name.
+  CorrelationVerifierFunctionName:
+    Type: String
+    Description: Existing production correlation Lambda function name.
+  AlarmNotificationTopicArn:
+    Type: String
+    Default: ""
+    Description: Optional SNS topic ARN for production alarms.
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [14, 30, 60, 90, 120, 180, 365]
+
+Conditions:
+  HasAlarmTopic: !Not [!Equals [!Ref AlarmNotificationTopicArn, ""]]
+
+Resources:
+  ProductionEvidenceAttestationSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}/evidence-attestation"
+      Description: Production-only HMAC signing secret for evidence provenance.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+      Tags:
+        - Key: Environment
+          Value: production
+        - Key: Application
+          Value: aws-devops-incident-helper
+
+  EvidenceCollectorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-evidence-collector"
+      RetentionInDays: !Ref LogRetentionDays
+
+  EvidenceCollectorExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ProductionEvidenceCollectorLeastPrivilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOnlyApprovedProductionLogGroups
+                Effect: Allow
+                Action: logs:FilterLogEvents
+                Resource: !Ref AllowedLogGroupArns
+              - Sid: ReadProductionAttestationSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ProductionEvidenceAttestationSecret
+              - Sid: WriteOwnExecutionLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-evidence-collector:log-stream:*"
+
+  ProductionEvidenceCollector:
+    Type: AWS::Serverless::Function
+    DependsOn: EvidenceCollectorLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-evidence-collector"
+      Runtime: python3.11
+      Handler: evidence_ingestion.lambda_handler
+      CodeUri: ../backend/
+      Timeout: 30
+      MemorySize: 256
+      Architectures: [arm64]
+      Role: !GetAtt EvidenceCollectorExecutionRole.Arn
+      AutoPublishAlias: production
+      Environment:
+        Variables:
+          EVIDENCE_LOG_GROUP_ALLOWLIST: !Join [",", !Ref AllowedLogGroupNames]
+          EVIDENCE_ATTESTATION_SECRET_ARN: !Ref ProductionEvidenceAttestationSecret
+
+  CorrelationVerifierSecretReadPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-correlation-secret-read"
+      Roles: [!Ref CorrelationVerifierRoleName]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadProductionEvidenceAttestationSecret
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref ProductionEvidenceAttestationSecret
+
+  CollectorErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Production evidence collector errors detected.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProductionEvidenceCollector
+        - Name: Resource
+          Value: !Sub "${ProductionEvidenceCollector}:production"
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+
+  CollectorThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Production evidence collector throttles detected.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProductionEvidenceCollector
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+
+  ProductionOperationsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${AWS::StackName}-operations"
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "Production Evidence Collector Invocations and Errors",
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "metrics": [
+                  ["AWS/Lambda", "Invocations", "FunctionName", "${ProductionEvidenceCollector}", {"stat": "Sum"}],
+                  [".", "Errors", ".", ".", {"stat": "Sum"}],
+                  [".", "Throttles", ".", ".", {"stat": "Sum"}]
+                ],
+                "period": 60
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "Production Evidence Collector Duration",
+                "view": "timeSeries",
+                "region": "${AWS::Region}",
+                "metrics": [
+                  ["AWS/Lambda", "Duration", "FunctionName", "${ProductionEvidenceCollector}", {"stat": "Average"}],
+                  ["...", {"stat": "Maximum"}]
+                ],
+                "period": 60
+              }
+            }
+          ]
+        }
+
+Outputs:
+  ProductionCollectorFunctionName:
+    Value: !Ref ProductionEvidenceCollector
+  ProductionCollectorAliasArn:
+    Value: !Ref ProductionEvidenceCollector.Alias
+  ProductionAttestationSecretArn:
+    Value: !Ref ProductionEvidenceAttestationSecret
+  ProductionDashboardName:
+    Value: !Ref ProductionOperationsDashboard
