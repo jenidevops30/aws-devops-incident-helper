@@ -115,23 +115,28 @@ class TestPhase3918WorkflowSafety(unittest.TestCase):
 
     def test_manual_confirmation_is_passed_through_environment(self):
         self.assertIn("MANUAL_CONFIRMATION: ${{ inputs.confirm_deployment }}", self.workflow)
-        self.assertNotIn('"${{ inputs.confirm_deployment }}" == "DEPLOY"', self.workflow)
+        self.assertNotIn('"\${{ inputs.confirm_deployment }}" == "DEPLOY"', self.workflow)
 
     def test_manual_inputs_are_validated_before_environment_file_write(self):
         manual = self.workflow.split("          else\n", 1)[1].split("      - name: Configure AWS credentials", 1)[0]
-        self.assertLess(manual.index("validate_single_line"), manual.index(">> \"$GITHUB_ENV\""))
+        self.assertLess(manual.index("validate_single_line"), manual.index('>> "$GITHUB_ENV"'))
         self.assertIn('[[ "$MANUAL_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]]', manual)
         self.assertIn('[[ "$MANUAL_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]', manual)
 
     def test_manifest_fields_are_validated_before_environment_file_write(self):
-        manifest = self.workflow.split("          if [[ \"$EVENT_NAME\" == \"workflow_run\" ]]; then", 1)[1].split("          else", 1)[0]
-        self.assertIn("re.fullmatch(r\"[A-Za-z0-9+/]{43}=\", checksum)", manifest)
-        self.assertIn("source_sha != os.environ[\"RUN_COMMIT_SHA\"]", manifest)
+        manifest = self.workflow.split('          if [[ "$EVENT_NAME" == "workflow_run" ]]; then', 1)[1].split("          else", 1)[0]
+        self.assertIn('re.fullmatch(r"[A-Za-z0-9+/]{43}=", checksum)', manifest)
+        self.assertIn('source_sha != os.environ["RUN_COMMIT_SHA"]', manifest)
         self.assertIn('env.write(f"{key}={value}', manifest)
 
     def test_rollback_trap_is_installed_before_first_lambda_update(self):
-        self.assertLess(self.workflow.index("trap rollback EXIT"), self.workflow.index("aws lambda update-function-code"))
-        self.assertIn("deployment_started=true", self.workflow)
+        rollback_definition = self.workflow.index("          rollback() {")
+        trap_installation = self.workflow.index("          trap rollback EXIT", rollback_definition)
+        primary_update = self.workflow.index("          aws lambda update-function-code", trap_installation)
+
+        self.assertLess(rollback_definition, trap_installation)
+        self.assertLess(trap_installation, primary_update)
+        self.assertIn("deployment_started=true", self.workflow[trap_installation:primary_update])
 
     def test_smoke_test_requires_no_function_error_and_http_200(self):
         self.assertIn('[[ -z "$function_error" && "$response_status" == "200" ]]', self.workflow)
