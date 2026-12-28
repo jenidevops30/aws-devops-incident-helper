@@ -1,0 +1,166 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Dedicated least-privilege GitHub Actions OIDC role for deploying the production evidence collector and verifier stack.
+
+Parameters:
+  GitHubOIDCSubject:
+    Type: String
+    Default: "repo:jenidevops30@165015058/aws-devops-incident-helper@1367443958:environment:production"
+    Description: Exact GitHub OIDC subject claim allowed to assume this deployment role.
+  ProductionStackName:
+    Type: String
+    Default: "aws-devops-incident-helper-evidence-production"
+    Description: Exact CloudFormation stack name managed by this role.
+  ProductionArtifactBucket:
+    Type: String
+    Default: "aws-devops-incident-helper-deploy-390151765180-ap-south-1"
+    Description: Private versioned S3 bucket storing SAM-packaged artifacts in ap-south-1.
+  ArtifactPrefix:
+    Type: String
+    Default: "phase-3-9-22"
+    Description: S3 prefix reserved for production evidence collector/verifier artifacts.
+  RoleName:
+    Type: String
+    Default: "aws-devops-incident-helper-production-deployer"
+    Description: IAM role name referenced by PRODUCTION_DEPLOY_ROLE_ARN.
+
+Resources:
+  ProductionEvidenceDeployerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Least-privilege GitHub Actions OIDC role for the production evidence CloudFormation/SAM stack.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: GitHubActionsProductionEnvironmentOnly
+            Effect: Allow
+            Principal:
+              Federated: !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubOIDCSubject
+      Policies:
+        - PolicyName: ProductionEvidenceStackDeployLeastPrivilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadWriteProductionArtifactsOnly
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:ListBucket
+                Resource:
+                  - !Sub "arn:aws:s3:::${ProductionArtifactBucket}"
+                  - !Sub "arn:aws:s3:::${ProductionArtifactBucket}/${ArtifactPrefix}/*"
+              - Sid: ManageOnlyProductionEvidenceStack
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListStackResources
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                Resource:
+                  - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProductionStackName}/*"
+                  - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:transform/Serverless-2016-10-31"
+              - Sid: ValidateTemplates
+                Effect: Allow
+                Action:
+                  - cloudformation:ValidateTemplate
+                Resource: "*"
+              - Sid: ManageProductionEvidenceLambdas
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:PublishVersion
+                  - lambda:ListVersionsByFunction
+                  - lambda:CreateAlias
+                  - lambda:UpdateAlias
+                  - lambda:GetAlias
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:ListTags
+                Resource:
+                  - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionStackName}-evidence-collector"
+                  - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionStackName}-evidence-collector:*"
+                  - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionStackName}-verifier"
+                  - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionStackName}-verifier:*"
+              - Sid: ManageStackExecutionRolesOnly
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:PutRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:ListRolePolicies
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${ProductionStackName}-*"
+              - Sid: PassStackExecutionRolesToLambdaOnly
+                Effect: Allow
+                Action:
+                  - iam:PassRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${ProductionStackName}-*"
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+              - Sid: ManageProductionSecretMetadataOnly
+                Effect: Allow
+                Action:
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetResourcePolicy
+                  - secretsmanager:TagResource
+                  - secretsmanager:UntagResource
+                  - secretsmanager:UpdateSecret
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProductionStackName}/evidence-attestation*"
+              - Sid: ManageProductionLogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DescribeLogGroups
+                  - logs:PutRetentionPolicy
+                  - logs:TagResource
+                  - logs:ListTagsForResource
+                Resource:
+                  - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProductionStackName}-evidence-collector*"
+                  - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProductionStackName}-verifier*"
+              - Sid: ManageProductionCloudWatchAlarms
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:ListTagsForResource
+                  - cloudwatch:TagResource
+                Resource: !Sub "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${ProductionStackName}-*"
+              - Sid: ReadOnlyAccountAlarmsForVerification
+                Effect: Allow
+                Action:
+                  - cloudwatch:DescribeAlarms
+                Resource: "*"
+
+Outputs:
+  ProductionDeployRoleArn:
+    Description: Store this ARN in GitHub Environment 'production' variable PRODUCTION_DEPLOY_ROLE_ARN.
+    Value: !GetAtt ProductionEvidenceDeployerRole.Arn
+  ProductionDeployRoleName:
+    Value: !Ref ProductionEvidenceDeployerRole
