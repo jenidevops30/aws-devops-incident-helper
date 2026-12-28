@@ -1,0 +1,59 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Dedicated GitHub Actions OIDC role for controlled deployment of the incident-helper Lambda.
+Parameters:
+  GitHubRepository:
+    Type: String
+    Default: "jenidevops30/aws-devops-incident-helper"
+    Description: GitHub owner/repository allowed to assume the deployment role.
+  LambdaFunctionName:
+    Type: String
+    Default: "aws-devops-incident-helper"
+    Description: Exact Lambda function that may be updated.
+  DeploymentBucketName:
+    Type: String
+    Default: "aws-devops-incident-helper-deploy-390151765180-ap-south-1"
+    Description: Private S3 bucket containing verified deployment packages.
+  DeploymentObjectKey:
+    Type: String
+    Default: "phase-3-9-16/lambda_function.zip"
+    Description: Exact Lambda package object key.
+Resources:
+  LambdaDeploymentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: aws-devops-incident-helper-lambda-deployer
+      Description: GitHub Actions OIDC role scoped to one Lambda function and one S3 package.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: GitHubActionsMainBranchOnly
+            Effect: Allow
+            Principal:
+              Federated: !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepository}:ref:refs/heads/main"
+      Policies:
+        - PolicyName: DeployIncidentHelperLambdaOnly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadExactDeploymentPackage
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${DeploymentBucketName}/${DeploymentObjectKey}"
+              - Sid: UpdateAndVerifyExactLambda
+                Effect: Allow
+                Action:
+                  - lambda:UpdateFunctionCode
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${LambdaFunctionName}"
+Outputs:
+  DeploymentRoleArn:
+    Description: Configure this ARN as the GitHub Actions role-to-assume value.
+    Value: !GetAtt LambdaDeploymentRole.Arn
