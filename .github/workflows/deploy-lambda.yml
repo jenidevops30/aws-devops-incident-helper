@@ -153,22 +153,47 @@ jobs:
           deployment_started=false
           deployment_verified=false
           rollback() {
+            # Capture the deployment/smoke-test exit status before running any recovery commands.
             local original_rc=$?
+            local rollback_rc=0
+            local restored_checksum=""
+
+            # Prevent recursion and ensure recovery failures never replace the original failure code.
             trap - EXIT
+            set +e
+
             if [[ "$deployment_started" == "true" && "$deployment_verified" != "true" ]]; then
-              echo "Deployment or smoke test failed; attempting package rollback." >&2
-              if aws lambda update-function-code --function-name "$FUNCTION_NAME" --zip-file fileb:///tmp/previous-lambda.zip >/tmp/lambda-rollback.json &&
-                 aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"; then
-                restored_checksum="$(aws lambda get-function --function-name "$FUNCTION_NAME" --query 'Configuration.CodeSha256' --output text)"
-                if [[ "$restored_checksum" == "$previous_checksum" ]]; then
-                  echo "Rollback verified: previous Lambda CodeSha256 restored."
-                else
-                  echo "CRITICAL: rollback completed but restored CodeSha256 did not match snapshot." >&2
-                fi
+              echo "Deployment or smoke test failed (exit=$original_rc); attempting package rollback." >&2
+
+              aws lambda update-function-code \
+                --function-name "$FUNCTION_NAME" \
+                --zip-file fileb:///tmp/previous-lambda.zip \
+                >/tmp/lambda-rollback.json 2>/tmp/lambda-rollback.stderr
+              rollback_rc=$?
+
+              if [[ "$rollback_rc" -eq 0 ]]; then
+                aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME" \
+                  >/tmp/lambda-rollback-wait.stdout 2>/tmp/lambda-rollback-wait.stderr
+                rollback_rc=$?
+              fi
+
+              if [[ "$rollback_rc" -eq 0 ]]; then
+                restored_checksum="$(aws lambda get-function --function-name "$FUNCTION_NAME" \
+                  --query 'Configuration.CodeSha256' --output text 2>/tmp/lambda-rollback-verify.stderr)"
+                rollback_rc=$?
+              fi
+
+              if [[ "$rollback_rc" -eq 0 && "$restored_checksum" == "$previous_checksum" ]]; then
+                echo "Rollback verified: previous Lambda CodeSha256 restored ($restored_checksum)." >&2
               else
-                echo "CRITICAL: automatic rollback command or waiter failed." >&2
+                echo "CRITICAL: LAMBDA ROLLBACK NOT VERIFIED. Original deployment failure exit=$original_rc; rollback command/verification exit=$rollback_rc; expected CodeSha256=$previous_checksum; observed CodeSha256=${restored_checksum:-unavailable}. Manual operator intervention is required." >&2
+                [[ ! -s /tmp/lambda-rollback.stderr ]] || cat /tmp/lambda-rollback.stderr >&2
+                [[ ! -s /tmp/lambda-rollback-wait.stderr ]] || cat /tmp/lambda-rollback-wait.stderr >&2
+                [[ ! -s /tmp/lambda-rollback-verify.stderr ]] || cat /tmp/lambda-rollback-verify.stderr >&2
               fi
             fi
+
+            # Always return the original deployment/smoke-test status, even if rollback failed.
             exit "$original_rc"
           }
           trap rollback EXIT
