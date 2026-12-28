@@ -75,6 +75,15 @@ Resources:
                 Resource:
                   - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProductionStackName}/*"
                   - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:transform/Serverless-2016-10-31"
+              # CloudFormation evaluates the AWS::Serverless transform as a separate
+              # transform resource during SAM change-set creation. AWS does not
+              # authorize that transform against the stack ARN above, so this
+              # action-only statement must use Resource "*".
+              - Sid: AllowSAMServerlessTransformForChangeSets
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                Resource: "*"
               - Sid: ValidateTemplates
                 Effect: Allow
                 Action:
