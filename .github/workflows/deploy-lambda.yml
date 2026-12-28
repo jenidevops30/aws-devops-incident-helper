@@ -19,10 +19,6 @@ on:
         description: "Type DEPLOY to authorize deployment of this exact verified artifact version"
         required: true
         type: string
-  workflow_run:
-    workflows: ["Backend Tests"]
-    types: [completed]
-    branches: [main]
 
 permissions:
   actions: read
@@ -38,68 +34,39 @@ jobs:
     name: Production Lambda Deployment
     environment:
       name: production
-    if: >-
-      (github.event_name == 'workflow_dispatch' &&
-       github.ref == 'refs/heads/main' &&
-       inputs.confirm_deployment == 'DEPLOY') ||
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.name == 'Backend Tests')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_deployment == 'DEPLOY'
     runs-on: ubuntu-latest
     steps:
-      - name: Download manifest from the exact successful CI run
-        if: github.event_name == 'workflow_run'
-        uses: actions/download-artifact@v4
-        with:
-          name: lambda-deployment-manifest
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          path: deployment-input
-
       - name: Resolve and validate immutable artifact inputs
-        id: deployment_inputs
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
           MANUAL_VERSION_ID: ${{ inputs.artifact_version_id }}
           MANUAL_CHECKSUM: ${{ inputs.expected_checksum }}
           MANUAL_COMMIT_SHA: ${{ inputs.source_commit_sha }}
-          RUN_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
-          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+          MANUAL_CONFIRMATION: ${{ inputs.confirm_deployment }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
-            python - <<'PY'
-          import json, os
-          from pathlib import Path
-          manifest = json.loads(Path("deployment-input/deployment-manifest.json").read_text())
-          expected = os.environ["RUN_COMMIT_SHA"]
-          if manifest.get("source_commit_sha") != expected:
-              raise SystemExit("Manifest commit does not match the successful Backend Tests run.")
-          if str(manifest.get("workflow_run_id")) != os.environ["UPSTREAM_RUN_ID"]:
-              raise SystemExit("Manifest run ID does not match the triggering Backend Tests run.")
-          values = {
-              "ARTIFACT_VERSION_ID": manifest.get("artifact_version_id", ""),
-              "EXPECTED_CHECKSUM": manifest.get("expected_checksum", ""),
-              "SOURCE_COMMIT_SHA": manifest.get("source_commit_sha", ""),
+          validate_single_line() {
+            local label="$1"
+            local value="$2"
+            [[ -n "$value" && "$value" != *$'\n'* && "$value" != *$'\r'* ]] || {
+              echo "$label must be non-empty and contain no newline characters." >&2
+              return 1
+            }
           }
-          for key, value in values.items():
-              if not isinstance(value, str) or not value:
-                  raise SystemExit(f"Missing manifest field: {key}")
-              with open(os.environ["GITHUB_ENV"], "a") as env:
-                  env.write(f"{key}={value}\n")
-          PY
-          else
-            [[ "${{ inputs.confirm_deployment }}" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
-            echo "ARTIFACT_VERSION_ID=$MANUAL_VERSION_ID" >> "$GITHUB_ENV"
-            echo "EXPECTED_CHECKSUM=$MANUAL_CHECKSUM" >> "$GITHUB_ENV"
-            echo "SOURCE_COMMIT_SHA=$MANUAL_COMMIT_SHA" >> "$GITHUB_ENV"
-          fi
 
-          # Validate resolved values before obtaining production credentials.
-          [[ -n "${ARTIFACT_VERSION_ID:-}" || "$EVENT_NAME" == "workflow_run" ]] || true
+          validate_single_line "S3 VersionId" "$MANUAL_VERSION_ID"
+          validate_single_line "Expected checksum" "$MANUAL_CHECKSUM"
+          validate_single_line "Source commit SHA" "$MANUAL_COMMIT_SHA"
+          [[ "$MANUAL_CONFIRMATION" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
+          [[ "${#MANUAL_VERSION_ID}" -le 1024 ]] || { echo "S3 VersionId is too long." >&2; exit 1; }
+          [[ "$MANUAL_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
+          [[ "$MANUAL_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
+          {
+            printf 'ARTIFACT_VERSION_ID=%s\n' "$MANUAL_VERSION_ID"
+            printf 'EXPECTED_CHECKSUM=%s\n' "$MANUAL_CHECKSUM"
+            printf 'SOURCE_COMMIT_SHA=%s\n' "$MANUAL_COMMIT_SHA"
+          } >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials with dedicated OIDC role
         uses: aws-actions/configure-aws-credentials@v4
@@ -108,14 +75,14 @@ jobs:
           aws-region: ap-south-1
           role-session-name: gha-controlled-lambda-deploy
 
-      - name: Verify exact S3 artifact version and deploy
+      - name: Verify, deploy, smoke-test, and roll back on failure
         shell: bash
         env:
           DEPLOY_BUCKET: aws-devops-incident-helper-deploy-390151765180-ap-south-1
           DEPLOY_KEY: phase-3-9-16/lambda_function.zip
           FUNCTION_NAME: aws-devops-incident-helper
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
           [[ -n "$ARTIFACT_VERSION_ID" ]] || { echo "S3 VersionId is required." >&2; exit 1; }
           [[ "$EXPECTED_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
           [[ "$SOURCE_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
@@ -140,19 +107,88 @@ jobs:
             echo "Selected S3 artifact provenance does not match the CI manifest." >&2
             exit 1
           fi
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" && "$artifact_run_id" != "${{ github.event.workflow_run.id }}" ]]; then
-            echo "S3 artifact run ID does not match the triggering Backend Tests run." >&2
-            exit 1
-          fi
+
+          # Snapshot the currently deployed package and verify its bytes before any update.
+          current_function="$(aws lambda get-function --function-name "$FUNCTION_NAME")"
+          previous_checksum="$(python -c 'import json,sys; print(json.load(sys.stdin)["Configuration"]["CodeSha256"])' <<< "$current_function")"
+          previous_url="$(python -c 'import json,sys; print(json.load(sys.stdin)["Code"]["Location"])' <<< "$current_function")"
+          curl --fail --silent --show-error --location "$previous_url" --output /tmp/previous-lambda.zip
+          downloaded_previous_checksum="$(openssl dgst -sha256 -binary /tmp/previous-lambda.zip | openssl base64 -A)"
+          [[ "$downloaded_previous_checksum" == "$previous_checksum" ]] || { echo "Current Lambda package snapshot failed checksum verification." >&2; exit 1; }
+
+          deployment_update_attempted=false
+          deployment_update_accepted=false
+          deployment_verified=false
+          rollback() {
+            # Capture the deployment/smoke-test exit status before running any recovery commands.
+            local original_rc=$?
+            local rollback_rc=0
+            local restored_checksum=""
+
+            # Prevent recursion and ensure recovery failures never replace the original failure code.
+            trap - EXIT
+            set +e
+
+            if [[ "$deployment_update_attempted" == "true" && "$deployment_verified" != "true" ]]; then
+              echo "Lambda update was attempted (accepted=$deployment_update_accepted) or smoke test failed (exit=$original_rc); attempting package rollback." >&2
+
+              aws lambda update-function-code \
+                --function-name "$FUNCTION_NAME" \
+                --zip-file fileb:///tmp/previous-lambda.zip \
+                >/tmp/lambda-rollback.json 2>/tmp/lambda-rollback.stderr
+              rollback_rc=$?
+
+              if [[ "$rollback_rc" -eq 0 ]]; then
+                aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME" \
+                  >/tmp/lambda-rollback-wait.stdout 2>/tmp/lambda-rollback-wait.stderr
+                rollback_rc=$?
+              fi
+
+              if [[ "$rollback_rc" -eq 0 ]]; then
+                restored_checksum="$(aws lambda get-function --function-name "$FUNCTION_NAME" \
+                  --query 'Configuration.CodeSha256' --output text 2>/tmp/lambda-rollback-verify.stderr)"
+                rollback_rc=$?
+              fi
+
+              if [[ "$rollback_rc" -eq 0 && "$restored_checksum" == "$previous_checksum" ]]; then
+                echo "Rollback verified: previous Lambda CodeSha256 restored ($restored_checksum)." >&2
+              else
+                echo "CRITICAL: LAMBDA ROLLBACK NOT VERIFIED. Original deployment failure exit=$original_rc; rollback command/verification exit=$rollback_rc; expected CodeSha256=$previous_checksum; observed CodeSha256=${restored_checksum:-unavailable}. Manual operator intervention is required." >&2
+                [[ ! -s /tmp/lambda-rollback.stderr ]] || cat /tmp/lambda-rollback.stderr >&2
+                [[ ! -s /tmp/lambda-rollback-wait.stderr ]] || cat /tmp/lambda-rollback-wait.stderr >&2
+                [[ ! -s /tmp/lambda-rollback-verify.stderr ]] || cat /tmp/lambda-rollback-verify.stderr >&2
+              fi
+            fi
+
+            # Always return the original deployment/smoke-test status, even if rollback failed.
+            exit "$original_rc"
+          }
+          trap rollback EXIT
 
           echo "Verified artifact: commit=$artifact_commit run_id=$artifact_run_id version_id=$ARTIFACT_VERSION_ID"
+          deployment_update_attempted=true
           aws lambda update-function-code \
             --function-name "$FUNCTION_NAME" \
             --s3-bucket "$DEPLOY_BUCKET" \
             --s3-key "$DEPLOY_KEY" \
             --s3-object-version "$ARTIFACT_VERSION_ID" >/tmp/lambda-update.json
+          deployment_update_accepted=true
 
           aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
           deployed_checksum="$(aws lambda get-function --function-name "$FUNCTION_NAME" --query 'Configuration.CodeSha256' --output text)"
           [[ "$deployed_checksum" == "$EXPECTED_CHECKSUM" ]] || { echo "Deployed Lambda code hash does not match the verified S3 artifact." >&2; exit 1; }
-          echo "Lambda deployment verified: CodeSha256 matches the immutable S3 object version."
+
+          printf '%s' '{"httpMethod":"OPTIONS"}' >/tmp/lambda-smoke-event.json
+          aws lambda invoke \
+            --function-name "$FUNCTION_NAME" \
+            --invocation-type RequestResponse \
+            --payload fileb:///tmp/lambda-smoke-event.json \
+            --cli-binary-format raw-in-base64-out \
+            /tmp/lambda-smoke-response.json >/tmp/lambda-invoke-metadata.json
+          function_error="$(python -c 'import json; print(json.load(open("/tmp/lambda-invoke-metadata.json")).get("FunctionError", ""))')"
+          response_status="$(python -c 'import json; print(json.load(open("/tmp/lambda-smoke-response.json")).get("statusCode", ""))')"
+          [[ -z "$function_error" && "$response_status" == "200" ]] || { echo "Lambda OPTIONS smoke test failed: FunctionError=$function_error statusCode=$response_status" >&2; exit 1; }
+
+          deployment_verified=true
+          trap - EXIT
+          echo "Deployment and OPTIONS smoke test verified; CodeSha256=$deployed_checksum"
