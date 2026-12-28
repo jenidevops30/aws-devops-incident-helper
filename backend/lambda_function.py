@@ -100,6 +100,15 @@ Correlate ONLY the operator-supplied evidence below. Connect related symptoms, l
 Never invent AWS account IDs, ARNs, resource names, metrics, timestamps, log lines, commands, deployment facts, credentials, or impact.
 Do not turn a hypothesis into a confirmed root cause. Classify findings as Confirmed, Probable, Possible, or Unknown based only on supplied evidence. Explain relationships and identify the next safe checks needed to increase confidence.
 Do not execute commands. Any CLI commands returned must be READ-ONLY diagnostic commands only; never include destructive or state-changing commands.
+For safe_cli_commands, use ONLY these exact AWS CLI service/operation pairs:
+ec2 describe-instances, ec2 describe-security-groups, ec2 describe-network-interfaces, ec2 describe-route-tables, ec2 describe-subnets, ec2 describe-vpcs;
+elbv2 describe-target-health, elbv2 describe-load-balancers, elbv2 describe-target-groups;
+lambda get-function-configuration, lambda get-function;
+logs describe-log-streams, logs filter-log-events, logs get-log-events, logs tail;
+rds describe-db-instances; ecs describe-services, ecs list-tasks;
+cloudwatch describe-alarms, cloudwatch get-metric-statistics;
+s3api head-bucket, s3api list-objects-v2; sts get-caller-identity.
+Use only the documented read-only options for each operation. Do not invent other AWS CLI operations, shorthand aliases, shell commands, pipes, redirects, command chaining, or positional arguments. Every item must contain exactly command, description, purpose, and risk; risk must be READ_ONLY. If no command can be constructed confidently from this allowlist, return an empty safe_cli_commands array. Never guess resource identifiers or include placeholders that look like real values.
 For missing information use "Information not provided.".
 Return ONLY valid JSON with exactly this schema:
 {{
@@ -236,6 +245,39 @@ def sanitize_runbook_commands(commands):
 
 def sanitize_correlation_commands(commands):
     return sanitize_cli_commands(commands)
+
+
+def filter_correlation_cli_commands(commands):
+    """Keep only fully shaped, explicitly allowlisted read-only correlation commands.
+
+    Invalid optional suggestions are omitted rather than failing a valid analysis.
+    Commands are never rewritten and the strict allowlist is never broadened.
+    """
+    if not isinstance(commands, list):
+        return [], 0
+    accepted = []
+    rejected = 0
+    for item in commands:
+        if not _has_exact_keys(item, {"command", "description", "purpose", "risk"}):
+            rejected += 1
+            continue
+        command = item.get("command")
+        if (
+            not _valid_text(command, MAX_COMMAND_TEXT_LENGTH)
+            or not is_read_only_aws_command(command)
+            or not _valid_text(item.get("description"))
+            or not _valid_text(item.get("purpose"))
+            or item.get("risk") != "READ_ONLY"
+        ):
+            rejected += 1
+            continue
+        accepted.append({
+            "command": command.strip(),
+            "description": item["description"].strip(),
+            "purpose": item["purpose"].strip(),
+            "risk": "READ_ONLY"
+        })
+    return accepted, rejected
 
 
 MAX_RESPONSE_LIST_ITEMS = 50
@@ -568,6 +610,18 @@ def lambda_handler(event, context):
 
         print(f'Executing {action or "incident"}: payload_length={len(prompt)} chars')
         result = call_bedrock(prompt, max_tokens)
+        if action == "generate_incident_correlation" and isinstance(result, dict):
+            filtered_commands, rejected_count = filter_correlation_cli_commands(
+                result.get("safe_cli_commands", [])
+            )
+            if isinstance(result.get("safe_cli_commands"), list):
+                result["safe_cli_commands"] = filtered_commands
+            if rejected_count:
+                print(json.dumps({
+                    "event": "correlation_cli_suggestions_filtered",
+                    "rejected_count": rejected_count,
+                    "accepted_count": len(filtered_commands)
+                }))
         if not validate_model_response(action, result):
             print(json.dumps({
                 "event": "model_response_schema_validation_failed",
