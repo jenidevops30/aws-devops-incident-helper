@@ -1,0 +1,71 @@
+name: Controlled Lambda Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_deployment:
+        description: "Type DEPLOY to authorize deployment of the verified S3 package to Lambda"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: incident-helper-lambda-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_deployment == 'DEPLOY'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials with dedicated OIDC role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::390151765180:role/aws-devops-incident-helper-lambda-deployer
+          aws-region: ap-south-1
+          role-session-name: gha-controlled-lambda-deploy
+
+      - name: Verify package checksum and deploy
+        shell: bash
+        env:
+          DEPLOY_BUCKET: aws-devops-incident-helper-deploy-390151765180-ap-south-1
+          DEPLOY_KEY: phase-3-9-16/lambda_function.zip
+          FUNCTION_NAME: aws-devops-incident-helper
+        run: |
+          set -euo pipefail
+
+          aws s3api get-object \
+            --bucket "$DEPLOY_BUCKET" \
+            --key "$DEPLOY_KEY" \
+            --checksum-mode ENABLED \
+            /tmp/lambda_function.zip >/tmp/s3-get-object.json
+
+          expected_checksum="$(python -c 'import json; print(json.load(open("/tmp/s3-get-object.json"))["ChecksumSHA256"])')"
+          actual_checksum="$(openssl dgst -sha256 -binary /tmp/lambda_function.zip | openssl base64 -A)"
+
+          if [[ "$actual_checksum" != "$expected_checksum" ]]; then
+            echo "S3 package checksum verification failed." >&2
+            exit 1
+          fi
+
+          aws lambda update-function-code \
+            --function-name "$FUNCTION_NAME" \
+            --s3-bucket "$DEPLOY_BUCKET" \
+            --s3-key "$DEPLOY_KEY" >/tmp/lambda-update.json
+
+          aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
+
+          deployed_checksum="$(aws lambda get-function \
+            --function-name "$FUNCTION_NAME" \
+            --query 'Configuration.CodeSha256' \
+            --output text)"
+
+          if [[ "$deployed_checksum" != "$expected_checksum" ]]; then
+            echo "Deployed Lambda code hash does not match the verified S3 package." >&2
+            exit 1
+          fi
+
+          echo "Lambda deployment verified: deployed CodeSha256 matches the S3 package checksum."
