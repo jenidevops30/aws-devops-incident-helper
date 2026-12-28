@@ -3,12 +3,15 @@ name: Production Evidence Collector Deployment
 on:
   workflow_dispatch:
     inputs:
-      confirm:
-        description: "Type DEPLOY-PRODUCTION to create the production change set"
+      operation:
+        description: "Create a reviewable change set or execute an independently reviewed change set"
         required: true
-        type: string
-      execute_change_set:
-        description: "Type EXECUTE-APPROVED-CHANGESET only after reviewing the generated change set"
+        type: choice
+        options:
+          - create-change-set
+          - execute-change-set
+      change_set_name:
+        description: "Required for execute-change-set; exact phase-3-9-22 change-set name"
         required: false
         type: string
 
@@ -28,11 +31,27 @@ env:
   CORRELATION_ROLE: aws-devops-incident-helper-lambda-role
 
 jobs:
-  create-change-set:
-    if: github.ref == 'refs/heads/main' && inputs.confirm == 'DEPLOY-PRODUCTION'
+  production:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: production-plan
+    environment: production
     steps:
+      - name: Validate deployment inputs
+        env:
+          OPERATION: ${{ inputs.operation }}
+          CHANGE_SET_NAME: ${{ inputs.change_set_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$OPERATION" == "execute-change-set" ]]; then
+            [[ "$CHANGE_SET_NAME" =~ ^phase-3-9-22-[A-Za-z0-9-]+$ ]] || {
+              echo "A valid, explicitly reviewed change-set name is required." >&2
+              exit 1
+            }
+          elif [[ "$OPERATION" != "create-change-set" ]]; then
+            echo "Unsupported operation." >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
 
       - name: Configure AWS credentials
@@ -40,33 +59,31 @@ jobs:
         with:
           role-to-assume: ${{ vars.PRODUCTION_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-session-name: gha-production-plan
+          role-session-name: gha-production-${{ inputs.operation }}
 
-      - name: Install AWS SAM CLI
-        uses: aws-actions/setup-sam@v2
-
-      - name: Validate and build production template
+      - name: Create non-executing change set
+        if: inputs.operation == 'create-change-set'
         run: |
           set -euo pipefail
+          test -n "${{ vars.PRODUCTION_ARTIFACT_BUCKET }}"
           sam validate --lint --template-file infra/evidence-collector-production.yaml
           sam build --template-file infra/evidence-collector-production.yaml
-
-      - name: Package production template
-        run: |
-          set -euo pipefail
           aws cloudformation package \
             --template-file .aws-sam/build/template.yaml \
             --s3-bucket "${{ vars.PRODUCTION_ARTIFACT_BUCKET }}" \
             --s3-prefix phase-3-9-22 \
             --output-template-file /tmp/production-packaged.yaml
 
-      - name: Create non-executing CloudFormation change set
-        run: |
-          set -euo pipefail
+          if aws cloudformation describe-stacks --stack-name "$STACK_NAME" >/dev/null 2>&1; then
+            CHANGE_SET_TYPE=UPDATE
+          else
+            CHANGE_SET_TYPE=CREATE
+          fi
+          CHANGE_SET_NAME="phase-3-9-22-${GITHUB_RUN_ID}"
           aws cloudformation create-change-set \
             --stack-name "$STACK_NAME" \
-            --change-set-name "phase-3-9-22-${GITHUB_RUN_ID}" \
-            --change-set-type CREATE \
+            --change-set-name "$CHANGE_SET_NAME" \
+            --change-set-type "$CHANGE_SET_TYPE" \
             --template-body file:///tmp/production-packaged.yaml \
             --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
             --parameters \
@@ -74,15 +91,20 @@ jobs:
               ParameterKey=AllowedLogGroupArns,ParameterValue="$APPROVED_LOG_GROUP_ARN" \
               ParameterKey=CorrelationVerifierRoleName,ParameterValue="$CORRELATION_ROLE" \
               ParameterKey=LogRetentionDays,ParameterValue=30
-          aws cloudformation wait change-set-create-complete \
-            --stack-name "$STACK_NAME" \
-            --change-set-name "phase-3-9-22-${GITHUB_RUN_ID}"
+
+          if ! aws cloudformation wait change-set-create-complete \
+            --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME"; then
+            aws cloudformation describe-change-set \
+              --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME" || true
+            exit 1
+          fi
           aws cloudformation describe-change-set \
-            --stack-name "$STACK_NAME" \
-            --change-set-name "phase-3-9-22-${GITHUB_RUN_ID}" \
+            --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME" \
             --output json > production-change-set.json
+          echo "Review this change set before a separate execute-change-set run: $CHANGE_SET_NAME"
 
       - name: Upload change-set review
+        if: inputs.operation == 'create-change-set'
         uses: actions/upload-artifact@v4
         with:
           name: production-change-set-${{ github.run_id }}
@@ -90,41 +112,53 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  execute-change-set:
-    if: github.ref == 'refs/heads/main' && inputs.execute_change_set == 'EXECUTE-APPROVED-CHANGESET'
-    runs-on: ubuntu-latest
-    environment: production-execute
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.PRODUCTION_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-          role-session-name: gha-production-execute
-
-      - name: Require an explicitly selected change set
+      - name: Verify selected change set before execution
+        if: inputs.operation == 'execute-change-set'
         env:
-          CHANGE_SET_NAME: ${{ vars.APPROVED_PRODUCTION_CHANGE_SET }}
+          CHANGE_SET_NAME: ${{ inputs.change_set_name }}
         run: |
           set -euo pipefail
-          test -n "$CHANGE_SET_NAME"
           aws cloudformation describe-change-set \
             --stack-name "$STACK_NAME" \
             --change-set-name "$CHANGE_SET_NAME" \
-            --query 'Status' --output text | grep -qx CREATE_COMPLETE
+            --output json > /tmp/change-set.json
+          python - <<'PY'
+          import json, os, sys
+          with open("/tmp/change-set.json", encoding="utf-8") as f:
+              change = json.load(f)
+          expected = {
+              "StackName": os.environ["STACK_NAME"],
+              "ChangeSetName": os.environ["CHANGE_SET_NAME"],
+              "Status": "CREATE_COMPLETE",
+          }
+          for key, value in expected.items():
+              if change.get(key) != value:
+                  sys.exit(f"Refusing execution: {key} mismatch ({change.get(key)!r})")
+          if change.get("ExecutionStatus") != "AVAILABLE":
+              sys.exit("Refusing execution: change set is not AVAILABLE")
+          print("Change-set identity and status verified. Review the artifact and AWS change details before dispatch.")
+          PY
 
-      - name: Execute reviewed production change set
+      - name: Execute independently reviewed change set
+        if: inputs.operation == 'execute-change-set'
         env:
-          CHANGE_SET_NAME: ${{ vars.APPROVED_PRODUCTION_CHANGE_SET }}
+          CHANGE_SET_NAME: ${{ inputs.change_set_name }}
         run: |
           set -euo pipefail
+          CHANGE_SET_TYPE="$(aws cloudformation describe-change-set \
+            --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME" \
+            --query ChangeSetType --output text)"
           aws cloudformation execute-change-set \
-            --stack-name "$STACK_NAME" \
-            --change-set-name "$CHANGE_SET_NAME"
-          aws cloudformation wait stack-create-complete --stack-name "$STACK_NAME"
+            --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME"
+          if [[ "$CHANGE_SET_TYPE" == "CREATE" ]]; then
+            aws cloudformation wait stack-create-complete --stack-name "$STACK_NAME"
+          else
+            aws cloudformation wait stack-update-complete --stack-name "$STACK_NAME"
+          fi
           aws cloudformation describe-stacks --stack-name "$STACK_NAME" --output json
 
       - name: Verify production collector alias
+        if: inputs.operation == 'execute-change-set'
         run: |
           set -euo pipefail
           FUNCTION_NAME="$STACK_NAME-evidence-collector"
