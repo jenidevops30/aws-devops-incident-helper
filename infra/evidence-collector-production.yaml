@@ -155,6 +155,8 @@ Resources:
         Variables:
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           EVIDENCE_ATTESTATION_SECRET_ARN: !Ref ProductionEvidenceAttestationSecret
+          # Verifier has no public URL or API Gateway; only the collector role can invoke this alias via IAM.
+          API_AUTH_MODE: "none"
 
   CollectorErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -175,6 +177,7 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
 
   CollectorThrottlesAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -192,6 +195,88 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+
+  CollectorDurationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Production evidence collector duration approaching 30s timeout.
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProductionEvidenceCollector
+        - Name: Resource
+          Value: !Sub "${ProductionEvidenceCollector}:production"
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 20000
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+
+  VerifierErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Production evidence verifier errors detected.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProductionEvidenceVerifier
+        - Name: Resource
+          Value: !Sub "${ProductionEvidenceVerifier}:production"
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+
+  VerifierThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Production evidence verifier throttles detected.
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProductionEvidenceVerifier
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+
+  VerifierDurationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Production evidence verifier duration approaching 30s timeout.
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProductionEvidenceVerifier
+        - Name: Resource
+          Value: !Sub "${ProductionEvidenceVerifier}:production"
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 20000
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
 
 Outputs:
   ProductionCollectorFunctionName:
@@ -206,3 +291,15 @@ Outputs:
     Value: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionEvidenceVerifier}:production"
   ProductionVerifierExecutionRoleArn:
     Value: !GetAtt ProductionVerifierExecutionRole.Arn
+  CollectorErrorsAlarmName:
+    Value: !Ref CollectorErrorsAlarm
+  CollectorThrottlesAlarmName:
+    Value: !Ref CollectorThrottlesAlarm
+  CollectorDurationAlarmName:
+    Value: !Ref CollectorDurationAlarm
+  VerifierErrorsAlarmName:
+    Value: !Ref VerifierErrorsAlarm
+  VerifierThrottlesAlarmName:
+    Value: !Ref VerifierThrottlesAlarm
+  VerifierDurationAlarmName:
+    Value: !Ref VerifierDurationAlarm

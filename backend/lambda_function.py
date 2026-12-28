@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import shlex
@@ -22,6 +23,128 @@ def load_evidence_attestation_secret():
     result = secretsmanager.get_secret_value(SecretId=secret_arn)
     secret = result.get("SecretString", "")
     return secret if isinstance(secret, str) and len(secret) >= 32 else ""
+
+
+SUPPORTED_AUTH_MODES = {"none", "iam", "api_key", "jwt"}
+
+
+def load_api_auth_secret():
+    """Load the production API key from Secrets Manager, never from caller input."""
+    secret_arn = os.environ.get("API_AUTH_SECRET_ARN", "").strip()
+    if not secret_arn:
+        return ""
+    result = secretsmanager.get_secret_value(SecretId=secret_arn)
+    secret = result.get("SecretString", "")
+    return secret if isinstance(secret, str) and len(secret) >= 32 else ""
+
+
+def _get_header_ci(event, header_name):
+    if not isinstance(event, dict):
+        return ""
+    headers = event.get("headers")
+    if not isinstance(headers, dict):
+        return ""
+    target = header_name.lower()
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == target and isinstance(value, str):
+            return value.strip()
+    return ""
+
+
+def _parse_csv_env(name):
+    raw = os.environ.get(name, "")
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def _parse_claim_values(raw):
+    if isinstance(raw, str):
+        return {item.strip() for item in raw.replace(",", " ").split() if item.strip()}
+    if isinstance(raw, list):
+        return {item.strip() for item in raw if isinstance(item, str) and item.strip()}
+    return set()
+
+
+def _resolve_cors_origin(event=None):
+    allowed = _parse_csv_env("ALLOWED_CORS_ORIGINS")
+    if not allowed:
+        return "*"
+    origin = _get_header_ci(event, "origin")
+    return origin if origin in allowed else None
+
+
+def authorize_request(event):
+    """Enforce production API authentication and authorization when configured.
+
+    Returns None when authorized, or (status_code, error_message) when denied.
+    Unknown API_AUTH_MODE values fail closed with 503.
+    """
+    mode = os.environ.get("API_AUTH_MODE", "none").strip().lower() or "none"
+    if mode == "none":
+        return None
+    if mode not in SUPPORTED_AUTH_MODES:
+        print(json.dumps({"event": "api_auth_misconfigured", "mode": "unsupported"}))
+        return 503, "API authentication is misconfigured."
+
+    ctx = event.get("requestContext") if isinstance(event, dict) else None
+    ctx = ctx if isinstance(ctx, dict) else {}
+
+    if mode == "iam":
+        identity = ctx.get("identity") if isinstance(ctx.get("identity"), dict) else {}
+        auth_iam = (
+            ctx.get("authorizer", {}).get("iam")
+            if isinstance(ctx.get("authorizer"), dict)
+            and isinstance(ctx["authorizer"].get("iam"), dict)
+            else {}
+        )
+        principal = identity.get("userArn") or auth_iam.get("userArn") or ""
+        if not isinstance(principal, str) or not principal.strip():
+            print(json.dumps({"event": "api_auth_denied", "mode": "iam", "reason": "missing_identity"}))
+            return 401, "Authentication required."
+        principal = principal.strip()
+        allowed_principals = _parse_csv_env("ALLOWED_IAM_PRINCIPALS")
+        if allowed_principals and principal not in allowed_principals:
+            print(json.dumps({"event": "api_auth_denied", "mode": "iam", "reason": "principal_not_allowed"}))
+            return 403, "Caller is not authorized to invoke this API."
+        return None
+
+    if mode == "api_key":
+        try:
+            expected_key = load_api_auth_secret()
+        except Exception as exc:
+            print(json.dumps({"event": "api_auth_secret_error", "error_type": type(exc).__name__}))
+            return 503, "API authentication is temporarily unavailable."
+        if not expected_key:
+            print(json.dumps({"event": "api_auth_misconfigured", "mode": "api_key", "reason": "missing_secret"}))
+            return 503, "API authentication is not configured."
+        supplied_key = _get_header_ci(event, "x-api-key")
+        if not supplied_key or not hmac.compare_digest(supplied_key, expected_key):
+            print(json.dumps({"event": "api_auth_denied", "mode": "api_key", "reason": "invalid_key"}))
+            return 401, "Authentication required."
+        return None
+
+    # mode == "jwt"
+    jwt_claims = (
+        ctx.get("authorizer", {}).get("jwt", {}).get("claims")
+        if isinstance(ctx.get("authorizer"), dict)
+        and isinstance(ctx["authorizer"].get("jwt"), dict)
+        else None
+    )
+    if not isinstance(jwt_claims, dict) or not str(jwt_claims.get("sub", "")).strip():
+        print(json.dumps({"event": "api_auth_denied", "mode": "jwt", "reason": "missing_claims"}))
+        return 401, "Authentication required."
+    required_scopes = _parse_csv_env("ALLOWED_AUTH_SCOPES")
+    if required_scopes:
+        caller_scopes = _parse_claim_values(jwt_claims.get("scope")) | _parse_claim_values(jwt_claims.get("scp"))
+        if not (caller_scopes & required_scopes):
+            print(json.dumps({"event": "api_auth_denied", "mode": "jwt", "reason": "insufficient_scope"}))
+            return 403, "Caller lacks required scope."
+    required_groups = _parse_csv_env("ALLOWED_AUTH_GROUPS")
+    if required_groups:
+        caller_groups = _parse_claim_values(jwt_claims.get("cognito:groups")) | _parse_claim_values(jwt_claims.get("groups"))
+        if not (caller_groups & required_groups):
+            print(json.dumps({"event": "api_auth_denied", "mode": "jwt", "reason": "group_not_allowed"}))
+            return 403, "Caller is not in an authorized group."
+    return None
 
 DESTRUCTIVE_COMMAND_KEYWORDS = [
     'terminate-', 'delete-', ' rm ', ' rm\t', ' rb ', 'drop-', 'purge-', 'destroy-',
@@ -565,8 +688,17 @@ def extract_json(text):
         raise
 
 
-def response(status_code, body):
-    return {'statusCode': status_code, 'headers': {'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token', 'Access-Control-Allow-Methods': 'POST,OPTIONS'}, 'body': json.dumps(body)}
+def response(status_code, body, event=None):
+    headers = {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token',
+        'Access-Control-Allow-Methods': 'POST,OPTIONS',
+    }
+    origin = _resolve_cors_origin(event)
+    if origin is not None:
+        headers['Access-Control-Allow-Origin'] = origin
+    return {'statusCode': status_code, 'headers': headers, 'body': json.dumps(body)}
 
 
 def call_bedrock(prompt, max_tokens):
@@ -591,7 +723,11 @@ def require_string(body, key, required=False, max_length=None, default=''):
 
 def lambda_handler(event, context):
     if is_options_request(event):
-        return response(200, {'message': 'OK'})
+        return response(200, {'message': 'OK'}, event=event)
+    auth_error = authorize_request(event)
+    if auth_error is not None:
+        status_code, error_message = auth_error
+        return response(status_code, {'error': error_message}, event=event)
     try:
         body = event.get('body', event) if isinstance(event, dict) else event
         if isinstance(body, str):

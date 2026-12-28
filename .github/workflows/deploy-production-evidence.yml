@@ -165,9 +165,16 @@ jobs:
           fi
           aws cloudformation describe-stacks --stack-name "$STACK_NAME" --output json
 
-      - name: Verify production collector alias
+      - name: Verify production collector alias and CloudWatch alarms
         if: inputs.operation == 'execute-change-set'
         run: |
           set -euo pipefail
           aws lambda get-alias --function-name "$STACK_NAME-evidence-collector" --name production
           aws lambda get-alias --function-name "$STACK_NAME-verifier" --name production
+          ALARM_NAMES="$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query "Stacks[0].Outputs[?ends_with(OutputKey, 'AlarmName')].OutputValue" \
+            --output text)"
+          test -n "$ALARM_NAMES"
+          # shellcheck disable=SC2086
+          aws cloudwatch describe-alarms --alarm-names $ALARM_NAMES --region "$AWS_REGION" --output table
