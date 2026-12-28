@@ -5,6 +5,7 @@ on:
     paths:
       - "backend/**"
       - ".github/workflows/backend-tests.yml"
+      - ".github/workflows/deploy-lambda.yml"
       - "infra/**"
   push:
     branches:
