@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from evidence_confidence import verify_evidence_attestations
-from evidence_ingestion import CollectionError, collect_and_attest, lambda_handler
+from evidence_ingestion import CollectionError, collect_and_attest, lambda_handler, _route_to_verifier
 
 
 SECRET = "test-only-secret-material-at-least-32-bytes"
@@ -124,6 +124,37 @@ class TestEvidenceIngestion(unittest.TestCase):
         with self.assertRaises(CollectionError):
             collect_and_attest(self.event, self.logs, self.secrets, now=NOW)
 
+    def test_routes_signed_payload_to_exact_verifier_alias(self):
+        payload = {
+            "action": "generate_incident_correlation",
+            "incident": "timeout",
+            "logs": "ERROR: request timed out",
+            "evidence_attestations": {"logs": {"observed_at": "2026-12-25T08:00:00+00:00", "signature": "a" * 64}},
+        }
+        verifier = MagicMock()
+        verifier.invoke.return_value = {"Payload": MagicMock(read=MagicMock(return_value=b'{"statusCode":200,"body":"ok"}'))}
+        target = "arn:aws:lambda:ap-south-1:123456789012:function:prod-verifier:production"
+        with patch.dict(os.environ, {"EVIDENCE_VERIFIER_FUNCTION_ARN": target}):
+            result = _route_to_verifier(payload, verifier)
+        self.assertEqual(result["statusCode"], 200)
+        kwargs = verifier.invoke.call_args.kwargs
+        self.assertEqual(kwargs["FunctionName"], target)
+        self.assertEqual(kwargs["InvocationType"], "RequestResponse")
+        self.assertEqual(json.loads(kwargs["Payload"]), payload)
+
+    def test_verifier_function_error_fails_closed(self):
+        verifier = MagicMock()
+        verifier.invoke.return_value = {"FunctionError": "Unhandled", "Payload": MagicMock(read=MagicMock(return_value=b'{}'))}
+        with patch.dict(os.environ, {"EVIDENCE_VERIFIER_FUNCTION_ARN": "arn:aws:lambda:ap-south-1:123456789012:function:prod-verifier:production"}):
+            with self.assertRaises(CollectionError):
+                _route_to_verifier({"logs": "evidence"}, verifier)
+
+    def test_verifier_invalid_response_fails_closed(self):
+        verifier = MagicMock()
+        verifier.invoke.return_value = {"Payload": MagicMock(read=MagicMock(return_value=b'not-json'))}
+        with patch.dict(os.environ, {"EVIDENCE_VERIFIER_FUNCTION_ARN": "arn:aws:lambda:ap-south-1:123456789012:function:prod-verifier:production"}):
+            with self.assertRaises(CollectionError):
+                _route_to_verifier({"logs": "evidence"}, verifier)
 
 if __name__ == "__main__":
     unittest.main()
