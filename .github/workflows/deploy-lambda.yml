@@ -182,7 +182,8 @@ jobs:
           downloaded_previous_checksum="$(openssl dgst -sha256 -binary /tmp/previous-lambda.zip | openssl base64 -A)"
           [[ "$downloaded_previous_checksum" == "$previous_checksum" ]] || { echo "Current Lambda package snapshot failed checksum verification." >&2; exit 1; }
 
-          deployment_started=false
+          deployment_update_attempted=false
+          deployment_update_accepted=false
           deployment_verified=false
           rollback() {
             # Capture the deployment/smoke-test exit status before running any recovery commands.
@@ -194,8 +195,8 @@ jobs:
             trap - EXIT
             set +e
 
-            if [[ "$deployment_started" == "true" && "$deployment_verified" != "true" ]]; then
-              echo "Deployment or smoke test failed (exit=$original_rc); attempting package rollback." >&2
+            if [[ "$deployment_update_attempted" == "true" && "$deployment_verified" != "true" ]]; then
+              echo "Lambda update was attempted (accepted=$deployment_update_accepted) or smoke test failed (exit=$original_rc); attempting package rollback." >&2
 
               aws lambda update-function-code \
                 --function-name "$FUNCTION_NAME" \
@@ -231,12 +232,13 @@ jobs:
           trap rollback EXIT
 
           echo "Verified artifact: commit=$artifact_commit run_id=$artifact_run_id version_id=$ARTIFACT_VERSION_ID"
-          deployment_started=true
+          deployment_update_attempted=true
           aws lambda update-function-code \
             --function-name "$FUNCTION_NAME" \
             --s3-bucket "$DEPLOY_BUCKET" \
             --s3-key "$DEPLOY_KEY" \
             --s3-object-version "$ARTIFACT_VERSION_ID" >/tmp/lambda-update.json
+          deployment_update_accepted=true
 
           aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
           deployed_checksum="$(aws lambda get-function --function-name "$FUNCTION_NAME" --query 'Configuration.CodeSha256' --output text)"
