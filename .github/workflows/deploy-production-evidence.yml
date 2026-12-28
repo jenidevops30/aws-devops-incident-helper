@@ -61,6 +61,10 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-production-${{ inputs.operation }}
 
+      - name: Install AWS SAM CLI
+        if: inputs.operation == 'create-change-set'
+        uses: aws-actions/setup-sam@v2
+
       - name: Create non-executing change set
         if: inputs.operation == 'create-change-set'
         run: |
