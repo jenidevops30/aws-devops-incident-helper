@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Isolated production evidence collector with generated HMAC secret, least-privilege access, alias, alarms, and dashboard.
+Description: Isolated production evidence collector with generated HMAC secret, least-privilege access, alias, and alarms.
 
 Parameters:
   AllowedLogGroupNames:
@@ -9,9 +9,6 @@ Parameters:
   AllowedLogGroupArns:
     Type: CommaDelimitedList
     Description: Matching exact log-group ARNs with :* suffix; no wildcards beyond the suffix.
-  CorrelationVerifierRoleName:
-    Type: String
-    Description: Existing production correlation Lambda execution role name.
   AlarmNotificationTopicArn:
     Type: String
     Default: ""
@@ -93,19 +90,6 @@ Resources:
           EVIDENCE_LOG_GROUP_ALLOWLIST: !Join [",", !Ref AllowedLogGroupNames]
           EVIDENCE_ATTESTATION_SECRET_ARN: !Ref ProductionEvidenceAttestationSecret
 
-  CorrelationVerifierSecretReadPolicy:
-    Type: AWS::IAM::Policy
-    Properties:
-      PolicyName: !Sub "${AWS::StackName}-correlation-secret-read"
-      Roles: [!Ref CorrelationVerifierRoleName]
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: ReadProductionEvidenceAttestationSecret
-            Effect: Allow
-            Action: secretsmanager:GetSecretValue
-            Resource: !Ref ProductionEvidenceAttestationSecret
-
   CollectorErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -143,45 +127,6 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmTopic, [!Ref AlarmNotificationTopicArn], !Ref AWS::NoValue]
 
-  ProductionOperationsDashboard:
-    Type: AWS::CloudWatch::Dashboard
-    Properties:
-      DashboardName: !Sub "${AWS::StackName}-operations"
-      DashboardBody: !Sub |
-        {
-          "widgets": [
-            {
-              "type": "metric",
-              "x": 0, "y": 0, "width": 12, "height": 6,
-              "properties": {
-                "title": "Production Evidence Collector Invocations and Errors",
-                "view": "timeSeries",
-                "region": "${AWS::Region}",
-                "metrics": [
-                  ["AWS/Lambda", "Invocations", "FunctionName", "${ProductionEvidenceCollector}", {"stat": "Sum"}],
-                  [".", "Errors", ".", ".", {"stat": "Sum"}],
-                  [".", "Throttles", ".", ".", {"stat": "Sum"}]
-                ],
-                "period": 60
-              }
-            },
-            {
-              "type": "metric",
-              "x": 12, "y": 0, "width": 12, "height": 6,
-              "properties": {
-                "title": "Production Evidence Collector Duration",
-                "view": "timeSeries",
-                "region": "${AWS::Region}",
-                "metrics": [
-                  ["AWS/Lambda", "Duration", "FunctionName", "${ProductionEvidenceCollector}", {"stat": "Average"}],
-                  [".", "Duration", ".", ".", {"stat": "Maximum"}]
-                ],
-                "period": 60
-              }
-            }
-          ]
-        }
-
 Outputs:
   ProductionCollectorFunctionName:
     Value: !Ref ProductionEvidenceCollector
@@ -189,5 +134,3 @@ Outputs:
     Value: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionEvidenceCollector}:production"
   ProductionAttestationSecretArn:
     Value: !Ref ProductionEvidenceAttestationSecret
-  ProductionDashboardName:
-    Value: !Ref ProductionOperationsDashboard
