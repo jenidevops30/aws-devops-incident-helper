@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   unit-tests:
-    name: Python backend unit tests
+    name: Python backend tests and Lambda packaging
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -48,3 +48,21 @@ jobs:
           AWS_SECRET_ACCESS_KEY: testing
           AWS_DEFAULT_REGION: ap-south-1
         run: python -m unittest discover -s . -p "test_*.py" -v
+
+      - name: Build and verify Lambda deployment packages
+        working-directory: backend
+        env:
+          AWS_ACCESS_KEY_ID: testing
+          AWS_SECRET_ACCESS_KEY: testing
+          AWS_DEFAULT_REGION: ap-south-1
+        run: bash package.sh
+
+      - name: Upload verified Lambda deployment packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-3-9-16-lambda-packages
+          path: |
+            backend/lambda_function.zip
+            backend/evidence_collector.zip
+          if-no-files-found: error
+          retention-days: 7
