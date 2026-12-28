@@ -24,7 +24,7 @@ def extract_rollback_function():
 
 class TestPhase3917DeploymentRecovery(unittest.TestCase):
     def run_rollback(self, *, update_rc=0, wait_rc=0, observed_checksum=EXPECTED_CHECKSUM,
-                     deployment_started="true", deployment_verified="false", original_rc=23):
+                     deployment_started="true", deployment_verified="false", original_rc=23, verify_rc=0):
         aws_mock = r"""
 aws() {
   if [[ "$1 $2" == "lambda update-function-code" ]]; then
@@ -33,7 +33,7 @@ aws() {
     return "${MOCK_WAIT_RC}"
   elif [[ "$1 $2" == "lambda get-function" ]]; then
     printf '%s' "${MOCK_OBSERVED_CHECKSUM}"
-    return 0
+    return "${MOCK_VERIFY_RC}"
   fi
   echo "Unexpected mocked AWS command: $*" >&2
   return 90
@@ -55,6 +55,7 @@ exit {original_rc}
             "MOCK_UPDATE_RC": str(update_rc),
             "MOCK_WAIT_RC": str(wait_rc),
             "MOCK_OBSERVED_CHECKSUM": observed_checksum,
+            "MOCK_VERIFY_RC": str(verify_rc),
         })
         return subprocess.run(
             ["bash", "-c", script],
@@ -88,6 +89,12 @@ exit {original_rc}
         self.assertIn("CRITICAL: LAMBDA ROLLBACK NOT VERIFIED", result.stderr)
         self.assertIn("observed CodeSha256=unexpected-checksum", result.stderr)
 
+    def test_rollback_checksum_query_failure_emits_critical_and_preserves_original_status(self):
+        result = self.run_rollback(verify_rc=19)
+        self.assertEqual(result.returncode, 23)
+        self.assertIn("CRITICAL: LAMBDA ROLLBACK NOT VERIFIED", result.stderr)
+        self.assertIn("rollback command/verification exit=19", result.stderr)
+
     def test_verified_deployment_does_not_attempt_rollback(self):
         result = self.run_rollback(deployment_verified="true")
         self.assertEqual(result.returncode, 23)
@@ -99,6 +106,35 @@ exit {original_rc}
         self.assertEqual(result.returncode, 23)
         self.assertNotIn("attempting package rollback", result.stderr)
         self.assertNotIn("CRITICAL:", result.stderr)
+
+
+class TestPhase3918WorkflowSafety(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    def test_manual_confirmation_is_passed_through_environment(self):
+        self.assertIn("MANUAL_CONFIRMATION: ${{ inputs.confirm_deployment }}", self.workflow)
+        self.assertNotIn('"${{ inputs.confirm_deployment }}" == "DEPLOY"', self.workflow)
+
+    def test_manual_inputs_are_validated_before_environment_file_write(self):
+        manual = self.workflow.split("          else\\n", 1)[1].split("      - name: Configure AWS credentials", 1)[0]
+        self.assertLess(manual.index("validate_single_line"), manual.index(">> \"$GITHUB_ENV\""))
+        self.assertIn("MANUAL_CHECKSUM =~ ^[A-Za-z0-9+/]{43}=$", manual)
+        self.assertIn("MANUAL_COMMIT_SHA =~ ^[0-9a-f]{40}$", manual)
+
+    def test_manifest_fields_are_validated_before_environment_file_write(self):
+        manifest = self.workflow.split("          if [[ \"$EVENT_NAME\" == \"workflow_run\" ]]; then", 1)[1].split("          else", 1)[0]
+        self.assertIn("re.fullmatch(r\"[A-Za-z0-9+/]{43}=\", checksum)", manifest)
+        self.assertIn("source_sha != os.environ[\"RUN_COMMIT_SHA\"]", manifest)
+        self.assertIn("env.write(f\"{key}={value}\\\\n\")", manifest)
+
+    def test_rollback_trap_is_installed_before_first_lambda_update(self):
+        self.assertLess(self.workflow.index("trap rollback EXIT"), self.workflow.index("aws lambda update-function-code \\\\"))
+        self.assertIn("deployment_started=true", self.workflow)
+
+    def test_smoke_test_requires_no_function_error_and_http_200(self):
+        self.assertIn('[[ -z "$function_error" && "$response_status" == "200" ]]', self.workflow)
 
 
 if __name__ == "__main__":
