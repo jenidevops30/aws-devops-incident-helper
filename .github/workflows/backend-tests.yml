@@ -88,6 +88,7 @@ jobs:
           role-session-name: gha-phase-3-9-16-artifact-upload
 
       - name: Upload deployment packages to private S3 with immutable build provenance
+        id: upload_packages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         env:
@@ -131,7 +132,42 @@ jobs:
             fi
 
             echo "Verified artifact: key=$key version_id=$version_id commit=$GITHUB_SHA workflow_run_id=$GITHUB_RUN_ID sha256=$actual_checksum"
+
+            if [[ "$key" == "phase-3-9-16/lambda_function.zip" ]]; then
+              echo "lambda_artifact_version_id=$version_id" >> "$GITHUB_OUTPUT"
+              echo "lambda_artifact_checksum=$actual_checksum" >> "$GITHUB_OUTPUT"
+            fi
           }
 
           upload_and_verify backend/lambda_function.zip phase-3-9-16/lambda_function.zip
           upload_and_verify backend/evidence_collector.zip phase-3-9-16/evidence_collector.zip
+
+      - name: Write immutable deployment manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          ARTIFACT_VERSION_ID: ${{ steps.upload_packages.outputs.lambda_artifact_version_id }}
+          ARTIFACT_CHECKSUM: ${{ steps.upload_packages.outputs.lambda_artifact_checksum }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_VERSION_ID"
+          test -n "$ARTIFACT_CHECKSUM"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          manifest = {
+              "artifact_version_id": os.environ["ARTIFACT_VERSION_ID"],
+              "expected_checksum": os.environ["ARTIFACT_CHECKSUM"],
+              "source_commit_sha": os.environ["GITHUB_SHA"],
+              "workflow_run_id": os.environ["GITHUB_RUN_ID"],
+          }
+          Path("deployment-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+
+      - name: Upload deployment manifest for protected deployment workflow
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lambda-deployment-manifest
+          path: deployment-manifest.json
+          if-no-files-found: error
+          retention-days: 7

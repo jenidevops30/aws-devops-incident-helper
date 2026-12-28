@@ -19,8 +19,13 @@ on:
         description: "Type DEPLOY to authorize deployment of this exact verified artifact version"
         required: true
         type: string
+  workflow_run:
+    workflows: ["Backend Tests"]
+    types: [completed]
+    branches: [main]
 
 permissions:
+  actions: read
   contents: read
   id-token: write
 
@@ -33,20 +38,68 @@ jobs:
     name: Production Lambda Deployment
     environment:
       name: production
-    if: github.ref == 'refs/heads/main' && inputs.confirm_deployment == 'DEPLOY'
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/main' &&
+       inputs.confirm_deployment == 'DEPLOY') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.name == 'Backend Tests')
     runs-on: ubuntu-latest
     steps:
-      - name: Validate immutable artifact inputs
+      - name: Download manifest from the exact successful CI run
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          name: lambda-deployment-manifest
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: deployment-input
+
+      - name: Resolve and validate immutable artifact inputs
+        id: deployment_inputs
         shell: bash
         env:
-          ARTIFACT_VERSION_ID: ${{ inputs.artifact_version_id }}
-          EXPECTED_CHECKSUM: ${{ inputs.expected_checksum }}
-          SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_VERSION_ID: ${{ inputs.artifact_version_id }}
+          MANUAL_CHECKSUM: ${{ inputs.expected_checksum }}
+          MANUAL_COMMIT_SHA: ${{ inputs.source_commit_sha }}
+          RUN_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          [[ -n "$ARTIFACT_VERSION_ID" ]] || { echo "S3 VersionId is required." >&2; exit 1; }
-          [[ "$EXPECTED_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
-          [[ "$SOURCE_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
+          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
+            python - <<'PY'
+          import json, os
+          from pathlib import Path
+          manifest = json.loads(Path("deployment-input/deployment-manifest.json").read_text())
+          expected = os.environ["RUN_COMMIT_SHA"]
+          if manifest.get("source_commit_sha") != expected:
+              raise SystemExit("Manifest commit does not match the successful Backend Tests run.")
+          if str(manifest.get("workflow_run_id")) != os.environ["UPSTREAM_RUN_ID"]:
+              raise SystemExit("Manifest run ID does not match the triggering Backend Tests run.")
+          values = {
+              "ARTIFACT_VERSION_ID": manifest.get("artifact_version_id", ""),
+              "EXPECTED_CHECKSUM": manifest.get("expected_checksum", ""),
+              "SOURCE_COMMIT_SHA": manifest.get("source_commit_sha", ""),
+          }
+          for key, value in values.items():
+              if not isinstance(value, str) or not value:
+                  raise SystemExit(f"Missing manifest field: {key}")
+              with open(os.environ["GITHUB_ENV"], "a") as env:
+                  env.write(f"{key}={value}\n")
+          PY
+          else
+            [[ "${{ inputs.confirm_deployment }}" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
+            echo "ARTIFACT_VERSION_ID=$MANUAL_VERSION_ID" >> "$GITHUB_ENV"
+            echo "EXPECTED_CHECKSUM=$MANUAL_CHECKSUM" >> "$GITHUB_ENV"
+            echo "SOURCE_COMMIT_SHA=$MANUAL_COMMIT_SHA" >> "$GITHUB_ENV"
+          fi
+
+          # Validate resolved values before obtaining production credentials.
+          [[ -n "${ARTIFACT_VERSION_ID:-}" || "$EVENT_NAME" == "workflow_run" ]] || true
 
       - name: Configure AWS credentials with dedicated OIDC role
         uses: aws-actions/configure-aws-credentials@v4
@@ -61,11 +114,11 @@ jobs:
           DEPLOY_BUCKET: aws-devops-incident-helper-deploy-390151765180-ap-south-1
           DEPLOY_KEY: phase-3-9-16/lambda_function.zip
           FUNCTION_NAME: aws-devops-incident-helper
-          ARTIFACT_VERSION_ID: ${{ inputs.artifact_version_id }}
-          EXPECTED_CHECKSUM: ${{ inputs.expected_checksum }}
-          SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
         run: |
           set -euo pipefail
+          [[ -n "$ARTIFACT_VERSION_ID" ]] || { echo "S3 VersionId is required." >&2; exit 1; }
+          [[ "$EXPECTED_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
+          [[ "$SOURCE_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
 
           aws s3api get-object \
             --bucket "$DEPLOY_BUCKET" \
@@ -80,17 +133,19 @@ jobs:
           actual_checksum="$(openssl dgst -sha256 -binary /tmp/lambda_function.zip | openssl base64 -A)"
 
           if [[ "$s3_checksum" != "$EXPECTED_CHECKSUM" || "$actual_checksum" != "$EXPECTED_CHECKSUM" ]]; then
-            echo "Selected S3 artifact version checksum does not match the approved checksum." >&2
+            echo "Selected S3 artifact version checksum does not match the CI manifest." >&2
             exit 1
           fi
-
           if [[ "$artifact_commit" != "$SOURCE_COMMIT_SHA" || ! "$artifact_run_id" =~ ^[0-9]+$ ]]; then
-            echo "Selected S3 artifact provenance does not match the supplied source commit or is missing its workflow run ID." >&2
+            echo "Selected S3 artifact provenance does not match the CI manifest." >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" && "$artifact_run_id" != "${{ github.event.workflow_run.id }}" ]]; then
+            echo "S3 artifact run ID does not match the triggering Backend Tests run." >&2
             exit 1
           fi
 
-          echo "Verified artifact provenance: commit=$artifact_commit workflow_run_id=$artifact_run_id version_id=$ARTIFACT_VERSION_ID"
-
+          echo "Verified artifact: commit=$artifact_commit run_id=$artifact_run_id version_id=$ARTIFACT_VERSION_ID"
           aws lambda update-function-code \
             --function-name "$FUNCTION_NAME" \
             --s3-bucket "$DEPLOY_BUCKET" \
@@ -98,15 +153,6 @@ jobs:
             --s3-object-version "$ARTIFACT_VERSION_ID" >/tmp/lambda-update.json
 
           aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
-
-          deployed_checksum="$(aws lambda get-function \
-            --function-name "$FUNCTION_NAME" \
-            --query 'Configuration.CodeSha256' \
-            --output text)"
-
-          if [[ "$deployed_checksum" != "$EXPECTED_CHECKSUM" ]]; then
-            echo "Deployed Lambda code hash does not match the exact approved S3 artifact version." >&2
-            exit 1
-          fi
-
-          echo "Lambda deployment verified: deployed CodeSha256 matches the selected S3 object version."
+          deployed_checksum="$(aws lambda get-function --function-name "$FUNCTION_NAME" --query 'Configuration.CodeSha256' --output text)"
+          [[ "$deployed_checksum" == "$EXPECTED_CHECKSUM" ]] || { echo "Deployed Lambda code hash does not match the verified S3 artifact." >&2; exit 1; }
+          echo "Lambda deployment verified: CodeSha256 matches the immutable S3 object version."
