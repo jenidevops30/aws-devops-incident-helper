@@ -66,3 +66,51 @@ jobs:
             backend/evidence_collector.zip
           if-no-files-found: error
           retention-days: 7
+
+      - name: Configure AWS credentials with GitHub OIDC
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::390151765180:role/aws-devops-incident-helper-artifact-uploader
+          aws-region: ap-south-1
+          role-session-name: gha-phase-3-9-16-artifact-upload
+
+      - name: Upload deployment packages to private S3 and verify checksums
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          DEPLOY_BUCKET: aws-devops-incident-helper-deploy-390151765180-ap-south-1
+        run: |
+          set -euo pipefail
+
+          upload_and_verify() {
+            local file="$1"
+            local key="$2"
+            local expected_checksum
+            local actual_checksum
+
+            expected_checksum="$(openssl dgst -sha256 -binary "$file" | openssl base64 -A)"
+
+            aws s3api put-object \
+              --bucket "$DEPLOY_BUCKET" \
+              --key "$key" \
+              --body "$file" \
+              --checksum-algorithm SHA256
+
+            actual_checksum="$(aws s3api head-object \
+              --bucket "$DEPLOY_BUCKET" \
+              --key "$key" \
+              --checksum-mode ENABLED \
+              --query ChecksumSHA256 \
+              --output text)"
+
+            if [[ "$actual_checksum" != "$expected_checksum" ]]; then
+              echo "Checksum mismatch for $key" >&2
+              exit 1
+            fi
+
+            echo "Verified s3://$DEPLOY_BUCKET/$key (SHA-256: $actual_checksum)"
+          }
+
+          upload_and_verify backend/lambda_function.zip phase-3-9-16/lambda_function.zip
+          upload_and_verify backend/evidence_collector.zip phase-3-9-16/evidence_collector.zip
