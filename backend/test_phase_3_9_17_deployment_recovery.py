@@ -24,7 +24,7 @@ def extract_rollback_function():
 
 class TestPhase3917DeploymentRecovery(unittest.TestCase):
     def run_rollback(self, *, update_rc=0, wait_rc=0, observed_checksum=EXPECTED_CHECKSUM,
-                     deployment_started="true", deployment_verified="false", original_rc=23, verify_rc=0):
+                     deployment_update_attempted="true", deployment_update_accepted="true", deployment_verified="false", original_rc=23, verify_rc=0):
         aws_mock = r"""
 aws() {
   if [[ "$1 $2" == "lambda update-function-code" ]]; then
@@ -43,7 +43,8 @@ aws() {
 set -Eeuo pipefail
 FUNCTION_NAME="unit-test-function"
 previous_checksum="{EXPECTED_CHECKSUM}"
-deployment_started="{deployment_started}"
+deployment_update_attempted="{deployment_update_attempted}"
+deployment_update_accepted="{deployment_update_accepted}"
 deployment_verified="{deployment_verified}"
 {aws_mock}
 {extract_rollback_function()}
@@ -101,8 +102,8 @@ exit {original_rc}
         self.assertNotIn("attempting package rollback", result.stderr)
         self.assertNotIn("CRITICAL:", result.stderr)
 
-    def test_no_deployment_started_does_not_attempt_rollback(self):
-        result = self.run_rollback(deployment_started="false")
+    def test_no_update_attempt_does_not_attempt_rollback(self):
+        result = self.run_rollback(deployment_update_attempted="false", deployment_update_accepted="false")
         self.assertEqual(result.returncode, 23)
         self.assertNotIn("attempting package rollback", result.stderr)
         self.assertNotIn("CRITICAL:", result.stderr)
