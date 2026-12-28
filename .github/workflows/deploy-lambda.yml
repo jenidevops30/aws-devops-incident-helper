@@ -65,37 +65,69 @@ jobs:
           MANUAL_VERSION_ID: ${{ inputs.artifact_version_id }}
           MANUAL_CHECKSUM: ${{ inputs.expected_checksum }}
           MANUAL_COMMIT_SHA: ${{ inputs.source_commit_sha }}
+          MANUAL_CONFIRMATION: ${{ inputs.confirm_deployment }}
           RUN_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
           UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
+          validate_single_line() {
+            local label="$1"
+            local value="$2"
+            [[ -n "$value" && "$value" != *$'\\n'* && "$value" != *$'\\r'* ]] || {
+              echo "$label must be non-empty and contain no newline characters." >&2
+              return 1
+            }
+          }
+
           if [[ "$EVENT_NAME" == "workflow_run" ]]; then
             python - <<'PY'
-          import json, os
+          import json, os, re
           from pathlib import Path
-          manifest = json.loads(Path("deployment-input/deployment-manifest.json").read_text())
-          expected = os.environ["RUN_COMMIT_SHA"]
-          if manifest.get("source_commit_sha") != expected:
+
+          manifest = json.loads(Path("deployment-input/deployment-manifest.json").read_text(encoding="utf-8"))
+          if not isinstance(manifest, dict):
+              raise SystemExit("Deployment manifest must be a JSON object.")
+
+          version_id = manifest.get("artifact_version_id")
+          checksum = manifest.get("expected_checksum")
+          source_sha = manifest.get("source_commit_sha")
+          run_id = manifest.get("workflow_run_id")
+
+          if not isinstance(version_id, str) or not version_id or len(version_id) > 1024 or "\\n" in version_id or "\\r" in version_id:
+              raise SystemExit("Manifest artifact_version_id is invalid.")
+          if not isinstance(checksum, str) or not re.fullmatch(r"[A-Za-z0-9+/]{43}=", checksum):
+              raise SystemExit("Manifest expected_checksum is not a base64 SHA-256 value.")
+          if not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+              raise SystemExit("Manifest source_commit_sha must be a full lowercase 40-character SHA.")
+          if source_sha != os.environ["RUN_COMMIT_SHA"]:
               raise SystemExit("Manifest commit does not match the successful Backend Tests run.")
-          if str(manifest.get("workflow_run_id")) != os.environ["UPSTREAM_RUN_ID"]:
+          if str(run_id) != os.environ["UPSTREAM_RUN_ID"]:
               raise SystemExit("Manifest run ID does not match the triggering Backend Tests run.")
+          if not re.fullmatch(r"[0-9]+", str(run_id)):
+              raise SystemExit("Manifest workflow_run_id is invalid.")
+
           values = {
-              "ARTIFACT_VERSION_ID": manifest.get("artifact_version_id", ""),
-              "EXPECTED_CHECKSUM": manifest.get("expected_checksum", ""),
-              "SOURCE_COMMIT_SHA": manifest.get("source_commit_sha", ""),
+              "ARTIFACT_VERSION_ID": version_id,
+              "EXPECTED_CHECKSUM": checksum,
+              "SOURCE_COMMIT_SHA": source_sha,
           }
-          for key, value in values.items():
-              if not isinstance(value, str) or not value:
-                  raise SystemExit(f"Missing manifest field: {key}")
-              with open(os.environ["GITHUB_ENV"], "a") as env:
-                  env.write(f"{key}={value}\n")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\\n") as env:
+              for key, value in values.items():
+                  env.write(f"{key}={value}\\n")
           PY
           else
-            [[ "$MANUAL_VERSION_ID" != "" && "$MANUAL_CHECKSUM" != "" && "$MANUAL_COMMIT_SHA" != "" ]] || { echo "All exact artifact inputs are required." >&2; exit 1; }
-            [[ "${{ inputs.confirm_deployment }}" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
-            echo "ARTIFACT_VERSION_ID=$MANUAL_VERSION_ID" >> "$GITHUB_ENV"
-            echo "EXPECTED_CHECKSUM=$MANUAL_CHECKSUM" >> "$GITHUB_ENV"
-            echo "SOURCE_COMMIT_SHA=$MANUAL_COMMIT_SHA" >> "$GITHUB_ENV"
+            validate_single_line "S3 VersionId" "$MANUAL_VERSION_ID"
+            validate_single_line "Expected checksum" "$MANUAL_CHECKSUM"
+            validate_single_line "Source commit SHA" "$MANUAL_COMMIT_SHA"
+            [[ "$MANUAL_CONFIRMATION" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
+            [[ "${#MANUAL_VERSION_ID}" -le 1024 ]] || { echo "S3 VersionId is too long." >&2; exit 1; }
+            [[ "$MANUAL_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
+            [[ "$MANUAL_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
+            {
+              printf 'ARTIFACT_VERSION_ID=%s\\n' "$MANUAL_VERSION_ID"
+              printf 'EXPECTED_CHECKSUM=%s\\n' "$MANUAL_CHECKSUM"
+              printf 'SOURCE_COMMIT_SHA=%s\\n' "$MANUAL_COMMIT_SHA"
+            } >> "$GITHUB_ENV"
           fi
 
       - name: Configure AWS credentials with dedicated OIDC role
