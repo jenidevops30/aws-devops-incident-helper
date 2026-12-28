@@ -101,6 +101,19 @@ class TestCrossActionDiagnosticConsistency(unittest.TestCase):
                 self.assertNotIn("SYNTHETIC_PRIVATE_MODEL_CONTENT", logged)
                 self.assertNotIn("SYNTHETIC_PRIVATE_MODEL_CONTENT", response["body"])
 
+    def test_correlation_prompt_requires_verbatim_source_backed_confirmed_findings(self):
+        prompt = lambda_function.build_correlation_prompt(
+            "Synthetic incident",
+            "Synthetic log evidence",
+            "Synthetic diagnostics",
+            "Synthetic CLI output",
+            "Previous context must not prove findings",
+            "Runbook context must not prove findings",
+        )
+        self.assertIn("exact, contiguous, verbatim substring", prompt)
+        self.assertIn("return an empty confirmed_findings array", prompt)
+        self.assertIn("Never use incident description, previous incident context, or runbook context as proof", prompt)
+
     def test_diagnostic_failure_shape_is_stable_for_non_object_outputs(self):
         for action, _, log_action in self._cases():
             with self.subTest(action=action or "incident"):
