@@ -920,10 +920,7 @@ class TestLambdaBackend(unittest.TestCase):
             }],
             "next_actions": []
         }
-        self.assertEqual(
-            lambda_function.describe_model_response_validation_failure("generate_incident_correlation", valid),
-            {"field": "$", "reason": "unclassified_validation_failure"}
-        )
+        self.assertIsNone(lambda_function.describe_model_response_validation_failure("generate_incident_correlation", valid))
 
         invalid = dict(valid)
         invalid["severity"] = "URGENT"
