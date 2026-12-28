@@ -46,8 +46,11 @@ evidence. Do not copy the non-production secret or its ARN into production.
 - Optional SNS topic ARN for alarm notifications.
 - Confirmation of production AWS budget / spend approval.
 - Dedicated GitHub Actions OIDC role with required CloudFormation, SAM,
-  Lambda, IAM, Secrets Manager, CloudWatch and S3 permissions.
+  Lambda, IAM, Secrets Manager, CloudWatch and S3 permissions. This role was
+  not present during the last live IAM inspection.
 - GitHub Environment named `production` configured with required reviewers.
+  Its reviewer protection and variables must be verified in GitHub settings;
+  repository API access did not expose those settings.
 
 ## Validation before deployment
 
@@ -67,8 +70,11 @@ resources. Verify that the approved log group name and ARN match exactly.
 1. Configure a GitHub Environment named `production` with required reviewers.
 2. Configure a dedicated GitHub OIDC role for production deployment. Do not
    assume the existing Lambda package deployer has CloudFormation permissions.
-3. Add a workflow that targets only the production environment and requires
-   approval before any AWS deployment step.
+3. Use `.github/workflows/deploy-production-evidence.yml`. It now separates
+   change-set creation from execution, supports CREATE and UPDATE change sets,
+   and validates the explicitly supplied change-set identity and status. The
+   GitHub `production` environment must still be configured with required
+   reviewers and verified before dispatch.
 4. Deploy the production stack using the confirmed parameters above.
 5. Read the output `ProductionAttestationSecretArn`; never retrieve or print
    the secret value.
@@ -95,8 +101,8 @@ resources. Verify that the approved log group name and ARN match exactly.
 
 A CloudFormation rollback alone does not restore a Lambda alias that was moved
 outside the stack. Alias rollback must be an explicit, tested deployment step.
-Do not claim automated rollback until the deployment workflow implements and
-tests this sequence.
+The current workflow does not implement an automated alias rollback. Do not
+claim automated rollback until a tested rollback procedure is implemented.
 
 ## Monitoring
 
@@ -110,14 +116,16 @@ after verifying its alias and deployment configuration.
 
 - [x] Production source log group explicitly approved.
 - [x] Production correlation Lambda name and current role identified.
-- [ ] SAM template passes validation and build.
+- [x] SAM template passes validation and build in Backend Tests run #77
+  (commit `b25133f4af5f0a18f7b6dc433894bb6689fa4ed5`).
 - [ ] Change set reviewed; non-production resources unaffected.
 - [ ] Production stack deployed successfully.
 - [ ] Production HMAC secret is distinct from non-production.
 - [ ] Collector IAM policy permits only the approved log group and production secret.
 - [ ] Production correlation verifier reads the production secret.
 - [ ] Collector and correlation production aliases point to verified versions.
-- [ ] GitHub production environment approval gate is enforced.
+- [ ] Dedicated production OIDC role exists and is least-privilege.
+- [ ] GitHub production environment approval gate is configured and verified.
 - [ ] CloudWatch alarms and dashboard verified.
 - [ ] Failed-deployment alias rollback tested.
 - [ ] Valid evidence accepted; tampered evidence and unapproved groups rejected.
