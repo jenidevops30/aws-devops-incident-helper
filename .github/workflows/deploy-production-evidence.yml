@@ -60,6 +60,12 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-production-${{ inputs.operation }}
 
+      - name: Set up Python 3.11
+        if: inputs.operation == 'create-change-set'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Install AWS SAM CLI
         if: inputs.operation == 'create-change-set'
         uses: aws-actions/setup-sam@v2
