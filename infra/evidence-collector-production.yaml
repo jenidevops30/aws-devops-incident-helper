@@ -174,7 +174,7 @@ Resources:
                 "region": "${AWS::Region}",
                 "metrics": [
                   ["AWS/Lambda", "Duration", "FunctionName", "${ProductionEvidenceCollector}", {"stat": "Average"}],
-                  ["...", {"stat": "Maximum"}]
+                  [".", "Duration", ".", ".", {"stat": "Maximum"}]
                 ],
                 "period": 60
               }
