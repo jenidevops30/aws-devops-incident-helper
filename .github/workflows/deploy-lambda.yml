@@ -49,7 +49,7 @@ jobs:
           validate_single_line() {
             local label="$1"
             local value="$2"
-            [[ -n "$value" && "$value" != *$'\\n'* && "$value" != *$'\\r'* ]] || {
+            [[ -n "$value" && "$value" != *$'\n'* && "$value" != *$'\r'* ]] || {
               echo "$label must be non-empty and contain no newline characters." >&2
               return 1
             }
@@ -63,9 +63,9 @@ jobs:
           [[ "$MANUAL_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
           [[ "$MANUAL_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
           {
-            printf 'ARTIFACT_VERSION_ID=%s\\n' "$MANUAL_VERSION_ID"
-            printf 'EXPECTED_CHECKSUM=%s\\n' "$MANUAL_CHECKSUM"
-            printf 'SOURCE_COMMIT_SHA=%s\\n' "$MANUAL_COMMIT_SHA"
+            printf 'ARTIFACT_VERSION_ID=%s\n' "$MANUAL_VERSION_ID"
+            printf 'EXPECTED_CHECKSUM=%s\n' "$MANUAL_CHECKSUM"
+            printf 'SOURCE_COMMIT_SHA=%s\n' "$MANUAL_COMMIT_SHA"
           } >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials with dedicated OIDC role
