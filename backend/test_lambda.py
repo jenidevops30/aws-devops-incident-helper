@@ -1007,5 +1007,81 @@ class TestLambdaBackend(unittest.TestCase):
             {"field": "unknowns", "reason": "list_item_wrong_type_or_empty", "index": 0}
         )
 
+
+    def test_filter_correlation_cli_commands_keeps_only_allowlisted_read_only_commands(self):
+        valid = {
+            "command": "aws ec2 describe-instances --region ap-south-1",
+            "description": "Inspect instance state",
+            "purpose": "Collect read-only instance evidence",
+            "risk": "READ_ONLY"
+        }
+        unsafe = {
+            "command": "aws ec2 stop-instances --instance-ids hidden",
+            "description": "Stop an instance",
+            "purpose": "Change instance state",
+            "risk": "READ_ONLY"
+        }
+        malformed = {
+            "command": "aws ec2 describe-instances --region ap-south-1",
+            "description": "Inspect instance state",
+            "purpose": "Collect read-only instance evidence",
+            "risk": "READ_ONLY",
+            "extra": "not allowed"
+        }
+        accepted, rejected = lambda_function.filter_correlation_cli_commands(
+            [valid, unsafe, malformed]
+        )
+        self.assertEqual(accepted, [valid])
+        self.assertEqual(rejected, 2)
+        self.assertTrue(all(lambda_function.is_read_only_aws_command(item["command"]) for item in accepted))
+
+    def test_filter_correlation_cli_commands_returns_empty_for_unsupported_output(self):
+        accepted, rejected = lambda_function.filter_correlation_cli_commands([
+            {"command": "aws ec2 stop-instances --instance-ids hidden",
+             "description": "Unsafe", "purpose": "Unsafe", "risk": "READ_ONLY"}
+        ])
+        self.assertEqual(accepted, [])
+        self.assertEqual(rejected, 1)
+        accepted, rejected = lambda_function.filter_correlation_cli_commands("not-a-list")
+        self.assertEqual(accepted, [])
+        self.assertEqual(rejected, 0)
+
+    @patch.object(lambda_function, "bedrock")
+    def test_correlation_handler_filters_invalid_optional_cli_suggestions(self, mock_bedrock):
+        response_body = {
+            "summary": "The supplied incident requires further investigation.",
+            "severity": "HIGH",
+            "evidence_relationships": [],
+            "confirmed_findings": [],
+            "probable_findings": [],
+            "possible_findings": [],
+            "unknowns": ["The root cause is not established."],
+            "recommended_checks": ["Review target health and application logs."],
+            "troubleshooting_steps": ["Compare target health with application logs."],
+            "safe_cli_commands": [{
+                "command": "aws ec2 stop-instances --instance-ids hidden",
+                "description": "Unsafe suggestion",
+                "purpose": "Would change state",
+                "risk": "READ_ONLY"
+            }],
+            "next_actions": ["Collect read-only diagnostic evidence."]
+        }
+        mock_bedrock.converse.return_value = {
+            "output": {"message": {"content": [{"text": json.dumps(response_body)}]}}
+        }
+        result = lambda_function.lambda_handler({"body": json.dumps({
+            "action": "generate_incident_correlation",
+            "incident": "A synthetic non-production health-check alert needs investigation."
+        })}, None)
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(json.loads(result["body"])["safe_cli_commands"], [])
+
+    def test_correlation_prompt_requires_exact_allowlisted_operations_and_empty_fallback(self):
+        prompt = lambda_function.build_correlation_prompt("incident", "", "", "", "", "")
+        self.assertIn("ec2 describe-instances", prompt)
+        self.assertIn("logs filter-log-events", prompt)
+        self.assertIn("return an empty safe_cli_commands array", prompt)
+        self.assertIn("exactly command, description, purpose, and risk", prompt)
+
 if __name__ == "__main__":
     unittest.main()
