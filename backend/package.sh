@@ -1,35 +1,76 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Move to the script's directory (backend/)
+# Build both Lambda deployment artifacts from the backend source directory.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
-echo "=========================================="
-echo " Packaging AWS Lambda Function"
-echo "=========================================="
+BUILD_DIR="${SCRIPT_DIR}/.build"
+VERIFIER_ZIP="${SCRIPT_DIR}/lambda_function.zip"
+COLLECTOR_ZIP="${SCRIPT_DIR}/evidence_collector.zip"
 
-# 1. Run unit test suite before packaging
-echo "--> Running unit tests..."
-python3 test_lambda.py
-
-# 2. Clean previous build artifact
-PACKAGE_ZIP="lambda_function.zip"
-if [ -f "${PACKAGE_ZIP}" ]; then
-    echo "--> Removing existing ${PACKAGE_ZIP}..."
-    rm -f "${PACKAGE_ZIP}"
-fi
-
-# 3. Create zip archive containing lambda_function.py
-echo "--> Creating ${PACKAGE_ZIP}..."
-zip -q "${PACKAGE_ZIP}" lambda_function.py
-
-# 4. Verify package contents
-echo "--> Package created successfully:"
-ls -lh "${PACKAGE_ZIP}"
-unzip -l "${PACKAGE_ZIP}"
+VERIFIER_FILES=(
+  "lambda_function.py"
+  "evidence_confidence.py"
+)
+COLLECTOR_FILES=(
+  "evidence_ingestion.py"
+  "evidence_confidence.py"
+)
 
 echo "=========================================="
-echo " Lambda package ready at: ${SCRIPT_DIR}/${PACKAGE_ZIP}"
+echo " Testing and packaging AWS Lambda functions"
 echo "=========================================="
 
+# Run the complete backend test suite before creating deployment artifacts.
+echo "--> Running backend unit tests..."
+python3 -m unittest discover -s "${SCRIPT_DIR}" -p 'test_*.py' -v
+
+# Fail early if a required deployment module is missing.
+for file in "${VERIFIER_FILES[@]}" "${COLLECTOR_FILES[@]}"; do
+  if [[ ! -f "${SCRIPT_DIR}/${file}" ]]; then
+    echo "ERROR: Required deployment file not found: ${file}" >&2
+    exit 1
+  fi
+done
+
+rm -rf "${BUILD_DIR}"
+mkdir -p "${BUILD_DIR}/verifier" "${BUILD_DIR}/collector"
+
+# Keep each Lambda artifact isolated and include its local Python imports.
+for file in "${VERIFIER_FILES[@]}"; do
+  cp "${SCRIPT_DIR}/${file}" "${BUILD_DIR}/verifier/"
+done
+for file in "${COLLECTOR_FILES[@]}"; do
+  cp "${SCRIPT_DIR}/${file}" "${BUILD_DIR}/collector/"
+done
+
+rm -f "${VERIFIER_ZIP}" "${COLLECTOR_ZIP}"
+(
+  cd "${BUILD_DIR}/verifier"
+  zip -q -X "${VERIFIER_ZIP}" "${VERIFIER_FILES[@]}"
+)
+(
+  cd "${BUILD_DIR}/collector"
+  zip -q -X "${COLLECTOR_ZIP}" "${COLLECTOR_FILES[@]}"
+)
+
+# Verify both archives contain the modules required by their configured handlers.
+echo "--> Verifying verifier artifact..."
+unzip -Z1 "${VERIFIER_ZIP}" | sort
+unzip -Z1 "${VERIFIER_ZIP}" | grep -qx "lambda_function.py"
+unzip -Z1 "${VERIFIER_ZIP}" | grep -qx "evidence_confidence.py"
+
+echo "--> Verifying evidence collector artifact..."
+unzip -Z1 "${COLLECTOR_ZIP}" | sort
+unzip -Z1 "${COLLECTOR_ZIP}" | grep -qx "evidence_ingestion.py"
+unzip -Z1 "${COLLECTOR_ZIP}" | grep -qx "evidence_confidence.py"
+
+echo "--> Package sizes:"
+ls -lh "${VERIFIER_ZIP}" "${COLLECTOR_ZIP}"
+
+echo "=========================================="
+echo " Lambda artifacts created successfully:"
+echo "   Verifier:  ${VERIFIER_ZIP}"
+echo "   Collector: ${COLLECTOR_ZIP}"
+echo "=========================================="
