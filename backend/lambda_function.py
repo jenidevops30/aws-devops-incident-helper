@@ -386,7 +386,7 @@ def describe_model_response_validation_failure(action, result):
                 if not _valid_text(item, MAX_COMMAND_TEXT_LENGTH):
                     reason = "list_item_wrong_type_or_empty" if not isinstance(item, str) or not item.strip() else "list_item_too_long"
                     return {"field": field, "reason": reason, "index": index}
-    return {"field": "$", "reason": "unclassified_validation_failure"}
+    return None
 
 def validate_model_response(action, result):
     """Validate top-level and nested model output before returning it to the client."""
