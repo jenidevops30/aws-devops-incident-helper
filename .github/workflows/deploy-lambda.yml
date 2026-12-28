@@ -59,7 +59,6 @@ jobs:
           path: deployment-input
 
       - name: Resolve and validate immutable artifact inputs
-        id: deployment_inputs
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -89,17 +88,15 @@ jobs:
               if not isinstance(value, str) or not value:
                   raise SystemExit(f"Missing manifest field: {key}")
               with open(os.environ["GITHUB_ENV"], "a") as env:
-                  env.write(f"{key}={value}\n")
+                  env.write(f"{key}={value}\\n")
           PY
           else
+            [[ "$MANUAL_VERSION_ID" != "" && "$MANUAL_CHECKSUM" != "" && "$MANUAL_COMMIT_SHA" != "" ]] || { echo "All exact artifact inputs are required." >&2; exit 1; }
             [[ "${{ inputs.confirm_deployment }}" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
             echo "ARTIFACT_VERSION_ID=$MANUAL_VERSION_ID" >> "$GITHUB_ENV"
             echo "EXPECTED_CHECKSUM=$MANUAL_CHECKSUM" >> "$GITHUB_ENV"
             echo "SOURCE_COMMIT_SHA=$MANUAL_COMMIT_SHA" >> "$GITHUB_ENV"
           fi
-
-          # Validate resolved values before obtaining production credentials.
-          [[ -n "${ARTIFACT_VERSION_ID:-}" || "$EVENT_NAME" == "workflow_run" ]] || true
 
       - name: Configure AWS credentials with dedicated OIDC role
         uses: aws-actions/configure-aws-credentials@v4
@@ -108,14 +105,14 @@ jobs:
           aws-region: ap-south-1
           role-session-name: gha-controlled-lambda-deploy
 
-      - name: Verify exact S3 artifact version and deploy
+      - name: Verify, deploy, smoke-test, and roll back on failure
         shell: bash
         env:
           DEPLOY_BUCKET: aws-devops-incident-helper-deploy-390151765180-ap-south-1
           DEPLOY_KEY: phase-3-9-16/lambda_function.zip
           FUNCTION_NAME: aws-devops-incident-helper
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
           [[ -n "$ARTIFACT_VERSION_ID" ]] || { echo "S3 VersionId is required." >&2; exit 1; }
           [[ "$EXPECTED_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
           [[ "$SOURCE_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
@@ -145,7 +142,39 @@ jobs:
             exit 1
           fi
 
+          # Snapshot the currently deployed package and verify its bytes before any update.
+          current_function="$(aws lambda get-function --function-name "$FUNCTION_NAME")"
+          previous_checksum="$(python -c 'import json,sys; print(json.load(sys.stdin)["Configuration"]["CodeSha256"])' <<< "$current_function")"
+          previous_url="$(python -c 'import json,sys; print(json.load(sys.stdin)["Code"]["Location"])' <<< "$current_function")"
+          curl --fail --silent --show-error --location "$previous_url" --output /tmp/previous-lambda.zip
+          downloaded_previous_checksum="$(openssl dgst -sha256 -binary /tmp/previous-lambda.zip | openssl base64 -A)"
+          [[ "$downloaded_previous_checksum" == "$previous_checksum" ]] || { echo "Current Lambda package snapshot failed checksum verification." >&2; exit 1; }
+
+          deployment_started=false
+          deployment_verified=false
+          rollback() {
+            local original_rc=$?
+            trap - EXIT
+            if [[ "$deployment_started" == "true" && "$deployment_verified" != "true" ]]; then
+              echo "Deployment or smoke test failed; attempting package rollback." >&2
+              if aws lambda update-function-code --function-name "$FUNCTION_NAME" --zip-file fileb:///tmp/previous-lambda.zip >/tmp/lambda-rollback.json &&
+                 aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"; then
+                restored_checksum="$(aws lambda get-function --function-name "$FUNCTION_NAME" --query 'Configuration.CodeSha256' --output text)"
+                if [[ "$restored_checksum" == "$previous_checksum" ]]; then
+                  echo "Rollback verified: previous Lambda CodeSha256 restored."
+                else
+                  echo "CRITICAL: rollback completed but restored CodeSha256 did not match snapshot." >&2
+                fi
+              else
+                echo "CRITICAL: automatic rollback command or waiter failed." >&2
+              fi
+            fi
+            exit "$original_rc"
+          }
+          trap rollback EXIT
+
           echo "Verified artifact: commit=$artifact_commit run_id=$artifact_run_id version_id=$ARTIFACT_VERSION_ID"
+          deployment_started=true
           aws lambda update-function-code \
             --function-name "$FUNCTION_NAME" \
             --s3-bucket "$DEPLOY_BUCKET" \
@@ -155,4 +184,18 @@ jobs:
           aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
           deployed_checksum="$(aws lambda get-function --function-name "$FUNCTION_NAME" --query 'Configuration.CodeSha256' --output text)"
           [[ "$deployed_checksum" == "$EXPECTED_CHECKSUM" ]] || { echo "Deployed Lambda code hash does not match the verified S3 artifact." >&2; exit 1; }
-          echo "Lambda deployment verified: CodeSha256 matches the immutable S3 object version."
+
+          printf '%s' '{"httpMethod":"OPTIONS"}' >/tmp/lambda-smoke-event.json
+          aws lambda invoke \
+            --function-name "$FUNCTION_NAME" \
+            --invocation-type RequestResponse \
+            --payload fileb:///tmp/lambda-smoke-event.json \
+            --cli-binary-format raw-in-base64-out \
+            /tmp/lambda-smoke-response.json >/tmp/lambda-invoke-metadata.json
+          function_error="$(python -c 'import json; print(json.load(open("/tmp/lambda-invoke-metadata.json")).get("FunctionError", ""))')"
+          response_status="$(python -c 'import json; print(json.load(open("/tmp/lambda-smoke-response.json")).get("statusCode", ""))')"
+          [[ -z "$function_error" && "$response_status" == "200" ]] || { echo "Lambda OPTIONS smoke test failed: FunctionError=$function_error statusCode=$response_status" >&2; exit 1; }
+
+          deployment_verified=true
+          trap - EXIT
+          echo "Deployment and OPTIONS smoke test verified; CodeSha256=$deployed_checksum"
