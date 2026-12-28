@@ -1,4 +1,4 @@
-"""Phase 3.9.17 deployment recovery tests.
+""""Phase 3.9.17 deployment recovery tests.
 
 The tests extract the actual rollback() function from the deployment workflow
 and execute it with a mocked AWS CLI. They never connect to AWS or mutate
@@ -116,19 +116,20 @@ class TestPhase3918WorkflowSafety(unittest.TestCase):
 
     def test_manual_confirmation_is_passed_through_environment(self):
         self.assertIn("MANUAL_CONFIRMATION: ${{ inputs.confirm_deployment }}", self.workflow)
-        self.assertNotIn('"\${{ inputs.confirm_deployment }}" == "DEPLOY"', self.workflow)
+        self.assertNotIn('"\\${{ inputs.confirm_deployment }}" == "DEPLOY"', self.workflow)
 
     def test_manual_inputs_are_validated_before_environment_file_write(self):
-        manual = self.workflow.split("          else\n", 1)[1].split("      - name: Configure AWS credentials", 1)[0]
+        manual = self.workflow.split("      - name: Resolve and validate immutable artifact inputs", 1)[1].split(
+            "      - name: Configure AWS credentials", 1
+        )[0]
         self.assertLess(manual.index("validate_single_line"), manual.index('>> "$GITHUB_ENV"'))
         self.assertIn('[[ "$MANUAL_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]]', manual)
         self.assertIn('[[ "$MANUAL_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]', manual)
 
-    def test_manifest_fields_are_validated_before_environment_file_write(self):
-        manifest = self.workflow.split('          if [[ "$EVENT_NAME" == "workflow_run" ]]; then', 1)[1].split("          else", 1)[0]
-        self.assertIn('re.fullmatch(r"[A-Za-z0-9+/]{43}=", checksum)', manifest)
-        self.assertIn('source_sha != os.environ["RUN_COMMIT_SHA"]', manifest)
-        self.assertIn('env.write(f"{key}={value}', manifest)
+    def test_deployment_requires_manual_dispatch_and_exact_confirmation(self):
+        self.assertIn("workflow_dispatch:", self.workflow)
+        self.assertNotIn("workflow_run:", self.workflow)
+        self.assertIn("inputs.confirm_deployment == 'DEPLOY'", self.workflow)
 
     def test_rollback_trap_is_installed_before_first_lambda_update(self):
         rollback_definition = self.workflow.index("          rollback() {")
