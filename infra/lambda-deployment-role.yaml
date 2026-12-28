@@ -12,7 +12,7 @@ Parameters:
   DeploymentBucketName:
     Type: String
     Default: "aws-devops-incident-helper-deploy-390151765180-ap-south-1"
-    Description: Private S3 bucket containing verified deployment packages.
+    Description: Private S3 bucket containing versioned deployment packages.
   DeploymentObjectKey:
     Type: String
     Default: "phase-3-9-16/lambda_function.zip"
@@ -22,7 +22,7 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: aws-devops-incident-helper-lambda-deployer
-      Description: GitHub Actions OIDC role scoped to one Lambda function and one S3 package.
+      Description: GitHub Actions OIDC role scoped to one Lambda function and one versioned S3 package.
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -41,10 +41,10 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - Sid: ReadExactDeploymentPackage
+              - Sid: ReadExactVersionedDeploymentPackage
                 Effect: Allow
                 Action:
-                  - s3:GetObject
+                  - s3:GetObjectVersion
                 Resource: !Sub "arn:aws:s3:::${DeploymentBucketName}/${DeploymentObjectKey}"
               - Sid: UpdateAndVerifyExactLambda
                 Effect: Allow
