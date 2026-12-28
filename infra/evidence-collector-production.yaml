@@ -12,9 +12,6 @@ Parameters:
   CorrelationVerifierRoleName:
     Type: String
     Description: Existing production correlation Lambda execution role name.
-  CorrelationVerifierFunctionName:
-    Type: String
-    Description: Existing production correlation Lambda function name.
   AlarmNotificationTopicArn:
     Type: String
     Default: ""
@@ -189,7 +186,7 @@ Outputs:
   ProductionCollectorFunctionName:
     Value: !Ref ProductionEvidenceCollector
   ProductionCollectorAliasArn:
-    Value: !Ref ProductionEvidenceCollector.Alias
+    Value: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionEvidenceCollector}:production"
   ProductionAttestationSecretArn:
     Value: !Ref ProductionEvidenceAttestationSecret
   ProductionDashboardName:
