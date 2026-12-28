@@ -19,10 +19,6 @@ on:
         description: "Type DEPLOY to authorize deployment of this exact verified artifact version"
         required: true
         type: string
-  workflow_run:
-    workflows: ["Backend Tests"]
-    types: [completed]
-    branches: [main]
 
 permissions:
   actions: read
@@ -38,97 +34,39 @@ jobs:
     name: Production Lambda Deployment
     environment:
       name: production
-    if: >-
-      (github.event_name == 'workflow_dispatch' &&
-       github.ref == 'refs/heads/main' &&
-       inputs.confirm_deployment == 'DEPLOY') ||
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.name == 'Backend Tests')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_deployment == 'DEPLOY'
     runs-on: ubuntu-latest
     steps:
-      - name: Download manifest from the exact successful CI run
-        if: github.event_name == 'workflow_run'
-        uses: actions/download-artifact@v4
-        with:
-          name: lambda-deployment-manifest
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          path: deployment-input
-
       - name: Resolve and validate immutable artifact inputs
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
           MANUAL_VERSION_ID: ${{ inputs.artifact_version_id }}
           MANUAL_CHECKSUM: ${{ inputs.expected_checksum }}
           MANUAL_COMMIT_SHA: ${{ inputs.source_commit_sha }}
           MANUAL_CONFIRMATION: ${{ inputs.confirm_deployment }}
-          RUN_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
-          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
           validate_single_line() {
             local label="$1"
             local value="$2"
-            [[ -n "$value" && "$value" != *$'\n'* && "$value" != *$'\r'* ]] || {
+            [[ -n "$value" && "$value" != *$'\\n'* && "$value" != *$'\\r'* ]] || {
               echo "$label must be non-empty and contain no newline characters." >&2
               return 1
             }
           }
 
-          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
-            python - <<'PY'
-          import json, os, re
-          from pathlib import Path
-
-          manifest = json.loads(Path("deployment-input/deployment-manifest.json").read_text(encoding="utf-8"))
-          if not isinstance(manifest, dict):
-              raise SystemExit("Deployment manifest must be a JSON object.")
-
-          version_id = manifest.get("artifact_version_id")
-          checksum = manifest.get("expected_checksum")
-          source_sha = manifest.get("source_commit_sha")
-          run_id = manifest.get("workflow_run_id")
-
-          if not isinstance(version_id, str) or not version_id or len(version_id) > 1024 or "\n" in version_id or "\r" in version_id:
-              raise SystemExit("Manifest artifact_version_id is invalid.")
-          if not isinstance(checksum, str) or not re.fullmatch(r"[A-Za-z0-9+/]{43}=", checksum):
-              raise SystemExit("Manifest expected_checksum is not a base64 SHA-256 value.")
-          if not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", source_sha):
-              raise SystemExit("Manifest source_commit_sha must be a full lowercase 40-character SHA.")
-          if source_sha != os.environ["RUN_COMMIT_SHA"]:
-              raise SystemExit("Manifest commit does not match the successful Backend Tests run.")
-          if str(run_id) != os.environ["UPSTREAM_RUN_ID"]:
-              raise SystemExit("Manifest run ID does not match the triggering Backend Tests run.")
-          if not re.fullmatch(r"[0-9]+", str(run_id)):
-              raise SystemExit("Manifest workflow_run_id is invalid.")
-
-          values = {
-              "ARTIFACT_VERSION_ID": version_id,
-              "EXPECTED_CHECKSUM": checksum,
-              "SOURCE_COMMIT_SHA": source_sha,
-          }
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as env:
-              for key, value in values.items():
-                  env.write(f"{key}={value}\n")
-          PY
-          else
-            validate_single_line "S3 VersionId" "$MANUAL_VERSION_ID"
-            validate_single_line "Expected checksum" "$MANUAL_CHECKSUM"
-            validate_single_line "Source commit SHA" "$MANUAL_COMMIT_SHA"
-            [[ "$MANUAL_CONFIRMATION" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
-            [[ "${#MANUAL_VERSION_ID}" -le 1024 ]] || { echo "S3 VersionId is too long." >&2; exit 1; }
-            [[ "$MANUAL_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
-            [[ "$MANUAL_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
-            {
-              printf 'ARTIFACT_VERSION_ID=%s\n' "$MANUAL_VERSION_ID"
-              printf 'EXPECTED_CHECKSUM=%s\n' "$MANUAL_CHECKSUM"
-              printf 'SOURCE_COMMIT_SHA=%s\n' "$MANUAL_COMMIT_SHA"
-            } >> "$GITHUB_ENV"
-          fi
+          validate_single_line "S3 VersionId" "$MANUAL_VERSION_ID"
+          validate_single_line "Expected checksum" "$MANUAL_CHECKSUM"
+          validate_single_line "Source commit SHA" "$MANUAL_COMMIT_SHA"
+          [[ "$MANUAL_CONFIRMATION" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
+          [[ "${#MANUAL_VERSION_ID}" -le 1024 ]] || { echo "S3 VersionId is too long." >&2; exit 1; }
+          [[ "$MANUAL_CHECKSUM" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Expected SHA-256 checksum must be base64 encoded." >&2; exit 1; }
+          [[ "$MANUAL_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Source commit must be a full lowercase 40-character SHA." >&2; exit 1; }
+          {
+            printf 'ARTIFACT_VERSION_ID=%s\\n' "$MANUAL_VERSION_ID"
+            printf 'EXPECTED_CHECKSUM=%s\\n' "$MANUAL_CHECKSUM"
+            printf 'SOURCE_COMMIT_SHA=%s\\n' "$MANUAL_COMMIT_SHA"
+          } >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials with dedicated OIDC role
         uses: aws-actions/configure-aws-credentials@v4
@@ -167,10 +105,6 @@ jobs:
           fi
           if [[ "$artifact_commit" != "$SOURCE_COMMIT_SHA" || ! "$artifact_run_id" =~ ^[0-9]+$ ]]; then
             echo "Selected S3 artifact provenance does not match the CI manifest." >&2
-            exit 1
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" && "$artifact_run_id" != "${{ github.event.workflow_run.id }}" ]]; then
-            echo "S3 artifact run ID does not match the triggering Backend Tests run." >&2
             exit 1
           fi
 
