@@ -18,6 +18,9 @@ concurrency:
 
 jobs:
   deploy:
+    name: Production Lambda Deployment
+    environment:
+      name: production
     if: github.ref == 'refs/heads/main' && inputs.confirm_deployment == 'DEPLOY'
     runs-on: ubuntu-latest
     steps:
