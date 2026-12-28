@@ -42,7 +42,7 @@ jobs:
 
       - name: Lint evidence collector infrastructure
         run: |
-          cfn-lint infra/evidence-collector.yaml infra/evidence-collector-production.yaml
+          cfn-lint infra/evidence-collector.yaml infra/evidence-collector-production.yaml infra/lambda-deployment-role.yaml
 
       - name: Install AWS SAM CLI
         uses: aws-actions/setup-sam@v2
@@ -87,7 +87,7 @@ jobs:
           aws-region: ap-south-1
           role-session-name: gha-phase-3-9-16-artifact-upload
 
-      - name: Upload deployment packages to private S3 and verify checksums
+      - name: Upload deployment packages to private S3 with immutable build provenance
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         env:
@@ -100,28 +100,37 @@ jobs:
             local key="$2"
             local expected_checksum
             local actual_checksum
+            local version_id
 
             expected_checksum="$(openssl dgst -sha256 -binary "$file" | openssl base64 -A)"
 
-            aws s3api put-object \
+            upload_result="$(aws s3api put-object \
               --bucket "$DEPLOY_BUCKET" \
               --key "$key" \
               --body "$file" \
-              --checksum-algorithm SHA256
+              --metadata "git-sha=$GITHUB_SHA,workflow-run-id=$GITHUB_RUN_ID" \
+              --checksum-algorithm SHA256)"
+            version_id="$(python -c 'import json,sys; print(json.load(sys.stdin)["VersionId"])' <<<"$upload_result")"
+
+            if [[ -z "$version_id" || "$version_id" == "None" ]]; then
+              echo "S3 bucket versioning is required; upload did not return a VersionId." >&2
+              exit 1
+            fi
 
             actual_checksum="$(aws s3api head-object \
               --bucket "$DEPLOY_BUCKET" \
               --key "$key" \
+              --version-id "$version_id" \
               --checksum-mode ENABLED \
               --query ChecksumSHA256 \
               --output text)"
 
             if [[ "$actual_checksum" != "$expected_checksum" ]]; then
-              echo "Checksum mismatch for $key" >&2
+              echo "Checksum mismatch for $key version $version_id" >&2
               exit 1
             fi
 
-            echo "Verified s3://$DEPLOY_BUCKET/$key (SHA-256: $actual_checksum)"
+            echo "Verified artifact: key=$key version_id=$version_id commit=$GITHUB_SHA workflow_run_id=$GITHUB_RUN_ID sha256=$actual_checksum"
           }
 
           upload_and_verify backend/lambda_function.zip phase-3-9-16/lambda_function.zip
