@@ -89,7 +89,7 @@ jobs:
               if not isinstance(value, str) or not value:
                   raise SystemExit(f"Missing manifest field: {key}")
               with open(os.environ["GITHUB_ENV"], "a") as env:
-                  env.write(f"{key}={value}\\n")
+                  env.write(f"{key}={value}\n")
           PY
           else
             [[ "${{ inputs.confirm_deployment }}" == "DEPLOY" ]] || { echo "Manual deployment requires exact DEPLOY confirmation." >&2; exit 1; }
