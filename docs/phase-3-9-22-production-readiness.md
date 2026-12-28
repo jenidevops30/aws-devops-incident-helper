@@ -45,7 +45,7 @@ The production stack is separate from the non-production stack. It creates:
 
 The template deliberately does not grant the existing correlation Lambda role
 access to the production secret. This avoids coupling production permissions to
-the shared/non-production verifier role. A separate production verifier role and Lambda alias are now defined in the template. The caller/routing path and end-to-end signed-evidence acceptance tests remain prerequisites before production evidence can be accepted. Do not copy the non-production secret or its ARN into production.
+the shared/non-production verifier role. A separate production verifier role and Lambda alias are now defined in the template. The collector now synchronously invokes the configured verifier production alias and returns its response. Invocation is restricted to that exact alias ARN; failures fail closed. End-to-end deployment tests remain prerequisites before production evidence can be accepted. Do not copy the non-production secret or its ARN into production.
 
 ## Remaining pre-deployment inputs
 
@@ -129,7 +129,10 @@ production verifier alias and deployment configuration.
 - [ ] Production HMAC secret is distinct from non-production.
 - [ ] Collector IAM policy permits only the approved log group and production secret.
 - [x] Dedicated production verifier Lambda and isolated execution role defined in the template.
-- [ ] Production verifier reads the production secret successfully in an integration test.
+- [x] Collector-to-verifier synchronous routing is implemented using the exact production alias ARN.
+- [x] Collector role has `lambda:InvokeFunction` permission only on the verifier production alias.
+- [x] Routing tests cover payload forwarding, verifier errors and malformed responses.
+- [ ] Production verifier accepts valid signed evidence and rejects tampered/stale/future evidence through integration tests.
 - [ ] Production verifier Bedrock access is validated against the exact approved model ARN.
 - [ ] Collector and correlation production aliases point to verified versions.
   The existing shared correlation function remains unchanged; the new production verifier alias is defined in the template but is not deployed.
