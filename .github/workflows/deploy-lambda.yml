@@ -67,19 +67,19 @@ jobs:
           MANUAL_CHECKSUM: ${{ inputs.expected_checksum }}
           MANUAL_COMMIT_SHA: ${{ inputs.source_commit_sha }}
           RUN_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == "workflow_run" ]]; then
             python - <<'PY'
-          import json, os, re
+          import json, os
           from pathlib import Path
           manifest = json.loads(Path("deployment-input/deployment-manifest.json").read_text())
           expected = os.environ["RUN_COMMIT_SHA"]
           if manifest.get("source_commit_sha") != expected:
               raise SystemExit("Manifest commit does not match the successful Backend Tests run.")
-          if str(manifest.get("workflow_run_id")) != os.environ.get("GITHUB_RUN_ID", ""):
-              # The manifest records the upstream run ID, not this downstream run ID.
-              pass
+          if str(manifest.get("workflow_run_id")) != os.environ["UPSTREAM_RUN_ID"]:
+              raise SystemExit("Manifest run ID does not match the triggering Backend Tests run.")
           values = {
               "ARTIFACT_VERSION_ID": manifest.get("artifact_version_id", ""),
               "EXPECTED_CHECKSUM": manifest.get("expected_checksum", ""),
