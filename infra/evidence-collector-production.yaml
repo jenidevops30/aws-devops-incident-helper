@@ -17,6 +17,13 @@ Parameters:
     Type: Number
     Default: 30
     AllowedValues: [14, 30, 60, 90, 120, 180, 365]
+  BedrockModelId:
+    Type: String
+    Default: apac.amazon.nova-lite-v1:0
+    Description: Exact Bedrock model or inference profile ID used by the production verifier.
+  BedrockModelArn:
+    Type: String
+    Description: Exact IAM resource ARN for the approved Bedrock model or inference profile.
 
 Conditions:
   HasAlarmTopic: !Not [!Equals [!Ref AlarmNotificationTopicArn, ""]]
@@ -90,6 +97,61 @@ Resources:
           EVIDENCE_LOG_GROUP_ALLOWLIST: !Join [",", !Ref AllowedLogGroupNames]
           EVIDENCE_ATTESTATION_SECRET_ARN: !Ref ProductionEvidenceAttestationSecret
 
+
+  ProductionVerifierLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-verifier"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ProductionVerifierExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ProductionEvidenceVerifierLeastPrivilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOnlyProductionAttestationSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ProductionEvidenceAttestationSecret
+              - Sid: InvokeOnlyApprovedBedrockModel
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Ref BedrockModelArn
+              - Sid: WriteOwnExecutionLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-verifier:log-stream:*"
+
+  ProductionEvidenceVerifier:
+    Type: AWS::Serverless::Function
+    DependsOn: ProductionVerifierLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-verifier"
+      Runtime: python3.11
+      Handler: lambda_function.lambda_handler
+      CodeUri: ../backend/
+      Timeout: 30
+      MemorySize: 256
+      Architectures: [arm64]
+      Role: !GetAtt ProductionVerifierExecutionRole.Arn
+      AutoPublishAlias: production
+      Environment:
+        Variables:
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          EVIDENCE_ATTESTATION_SECRET_ARN: !Ref ProductionEvidenceAttestationSecret
+
   CollectorErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -134,3 +196,9 @@ Outputs:
     Value: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionEvidenceCollector}:production"
   ProductionAttestationSecretArn:
     Value: !Ref ProductionEvidenceAttestationSecret
+  ProductionVerifierFunctionName:
+    Value: !Ref ProductionEvidenceVerifier
+  ProductionVerifierAliasArn:
+    Value: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProductionEvidenceVerifier}:production"
+  ProductionVerifierExecutionRoleArn:
+    Value: !GetAtt ProductionVerifierExecutionRole.Arn
