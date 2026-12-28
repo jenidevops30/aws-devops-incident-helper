@@ -306,6 +306,24 @@ def validate_confirmed_findings(findings, source_text):
     return all(_valid_text(finding, MAX_COMMAND_TEXT_LENGTH) and finding in source_text for finding in findings)
 
 
+def describe_response_shape(result):
+    """Return response structure only; never log model content or evidence."""
+    if not isinstance(result, dict):
+        return {"response_type": type(result).__name__}
+
+    shape = {}
+    for key, value in result.items():
+        if isinstance(value, list):
+            shape[key] = {
+                "type": "list",
+                "count": len(value),
+                "item_types": sorted({type(item).__name__ for item in value})
+            }
+        else:
+            shape[key] = type(value).__name__
+    return shape
+
+
 def validate_model_response(action, result):
     """Validate top-level and nested model output before returning it to the client."""
     if not isinstance(result, dict):
@@ -484,7 +502,11 @@ def lambda_handler(event, context):
         print(f'Executing {action or "incident"}: payload_length={len(prompt)} chars')
         result = call_bedrock(prompt, max_tokens)
         if not validate_model_response(action, result):
-            print(f'Model response schema validation failed for action: {action or "incident"}')
+            print(json.dumps({
+                "event": "model_response_schema_validation_failed",
+                "action": action or "incident",
+                "response_shape": describe_response_shape(result)
+            }))
             return response(502, {'error': 'The analysis service returned an invalid response. Please retry.'})
 
         # Enforce provenance at the response boundary, not only in isolated unit tests.
