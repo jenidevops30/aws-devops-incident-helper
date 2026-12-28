@@ -110,11 +110,47 @@ claim automated rollback until a tested rollback procedure is implemented.
 
 ## Monitoring
 
-The stack creates alarms for collector errors and throttles. No dashboard is
-created. Before enabling traffic, confirm that alarms are visible and, when an
-SNS topic is supplied, notifications reach the intended operational channel.
-Correlation Lambda alarms should be added after verifying its dedicated
-production verifier alias and deployment configuration.
+The stack creates six CloudWatch alarms in `ap-south-1`, each with both
+`AlarmActions` and `OKActions` wired to `AlarmNotificationTopicArn` when
+supplied (no CloudWatch dashboard is created to avoid recurring dashboard charges):
+- `CollectorErrorsAlarm` (`Errors >= 1`, 2/2 periods of 60s on `production` alias)
+- `CollectorThrottlesAlarm` (`Throttles >= 1`, 2 periods of 60s)
+- `CollectorDurationAlarm` (`Duration Maximum >= 20000 ms`, 2/3 periods of 60s)
+- `VerifierErrorsAlarm` (`Errors >= 1`, 2/2 periods of 60s on `production` alias)
+- `VerifierThrottlesAlarm` (`Throttles >= 1`, 2 periods of 60s)
+- `VerifierDurationAlarm` (`Duration Maximum >= 20000 ms`, 2/3 periods of 60s)
+
+### Production API authentication and authorization (`backend/lambda_function.py`)
+
+Configure `API_AUTH_MODE` on any API-facing Lambda deployment:
+- `iam`: requires API Gateway `AWS_IAM` identity (`userArn` on REST v1 or HTTP v2), optionally restricted via `ALLOWED_IAM_PRINCIPALS`.
+- `api_key`: requires `x-api-key` matching Secrets Manager `API_AUTH_SECRET_ARN` via constant-time comparison (fails closed `503` if secret is missing/unavailable).
+- `jwt`: requires API Gateway HTTP API JWT claims (`sub`), optionally restricted via `ALLOWED_AUTH_SCOPES` and `ALLOWED_AUTH_GROUPS`.
+- `none`: only for local tests or private IAM-invoked Lambdas (such as `ProductionEvidenceVerifier`, which has no public API Gateway or Function URL and is invoked only by `ProductionEvidenceCollector`).
+- Unknown `API_AUTH_MODE` values fail closed with `503`.
+- Set `ALLOWED_CORS_ORIGINS` (comma-separated exact origins) in production so untrusted browser origins do not receive `Access-Control-Allow-Origin`.
+
+### Controlled alert delivery and recovery verification (`ap-south-1`)
+
+After stack deployment with `AlarmNotificationTopicArn` configured:
+
+```bash
+# 1. Trigger ALARM state notification
+aws cloudwatch set-alarm-state --region ap-south-1 \
+  --alarm-name "<CollectorErrorsAlarmName>" \
+  --state-value ALARM \
+  --state-reason "Controlled Phase 3.9.19 alert delivery test"
+
+# 2. Confirm SNS alert reached the operational channel, then verify recovery (OKActions)
+aws cloudwatch set-alarm-state --region ap-south-1 \
+  --alarm-name "<CollectorErrorsAlarmName>" \
+  --state-value OK \
+  --state-reason "Controlled Phase 3.9.19 recovery verification"
+```
+
+Before enabling traffic, confirm that alarms are visible, both alert and recovery
+notifications reach the intended operational channel, and the alias rollback
+target version is recorded.
 
 ## Acceptance checklist
 
