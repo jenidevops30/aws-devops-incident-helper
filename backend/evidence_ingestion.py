@@ -142,7 +142,7 @@ def collect_and_attest(event, logs_client=None, secrets_client=None, now=None):
         raise CollectionError("max_events must be between 1 and 500.")
 
     if logs_client is None or secrets_client is None:
-        default_logs, default_secrets = _clients()
+        default_logs, default_secrets, _ = _clients()
         logs_client = logs_client or default_logs
         secrets_client = secrets_client or default_secrets
 
