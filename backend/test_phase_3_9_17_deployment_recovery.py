@@ -127,7 +127,7 @@ class TestPhase3918WorkflowSafety(unittest.TestCase):
         manifest = self.workflow.split("          if [[ \"$EVENT_NAME\" == \"workflow_run\" ]]; then", 1)[1].split("          else", 1)[0]
         self.assertIn("re.fullmatch(r\"[A-Za-z0-9+/]{43}=\", checksum)", manifest)
         self.assertIn("source_sha != os.environ[\"RUN_COMMIT_SHA\"]", manifest)
-        self.assertIn("env.write(f\"{key}={value}\\\\n\")", manifest)
+        self.assertIn("env.write(f\"{key}={value}\\n\")", manifest)
 
     def test_rollback_trap_is_installed_before_first_lambda_update(self):
         self.assertLess(self.workflow.index("trap rollback EXIT"), self.workflow.index("aws lambda update-function-code \\\\"))
