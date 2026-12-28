@@ -368,27 +368,25 @@ def describe_response_shape(result):
 
 
 def describe_model_response_validation_failure(action, result):
-    """Return safe validation metadata only; never include model values or evidence."""
+    """Return schema failure metadata without exposing model values or supplied evidence."""
     if not isinstance(result, dict):
         return {"field": "$", "reason": "wrong_top_level_type", "observed_type": type(result).__name__}
 
     schemas = {
-        'generate_incident_correlation': {
-            'summary': str, 'severity': str, 'evidence_relationships': list,
-            'confirmed_findings': list, 'probable_findings': list, 'possible_findings': list,
-            'unknowns': list, 'recommended_checks': list, 'troubleshooting_steps': list,
-            'safe_cli_commands': list, 'next_actions': list
-        }
+        "": {"severity": str, "summary": str, "likely_causes": list, "recommended_checks": list, "troubleshooting_steps": list, "remediation": list, "aws_commands": list},
+        "analyze_logs": {"severity": str, "summary": str, "error_pattern": str, "evidence": list, "likely_causes": list, "recommended_checks": list, "troubleshooting_steps": list, "remediation": list, "aws_commands": list, "prevention": list},
+        "generate_cli": {"service": str, "summary": str, "commands": list, "safety_note": str},
+        "generate_runbook": {"runbook_title": str, "incident_overview": str, "severity": str, "impact": str, "symptoms": list, "initial_triage": list, "evidence_to_collect": list, "diagnostic_commands": list, "likely_root_causes": list, "troubleshooting_procedure": list, "remediation": list, "verification": list, "rollback_considerations": list, "prevention": list, "post_incident_checklist": list},
+        "generate_incident_report": {"incident_overview": dict, "executive_summary": str, "impact": list, "symptoms": list, "evidence": list, "root_cause": dict, "troubleshooting": list, "diagnostic_commands": list, "remediation": dict, "verification": list, "rollback": list, "prevention": list, "post_incident_checklist": list},
+        "generate_incident_correlation": {"summary": str, "severity": str, "evidence_relationships": list, "confirmed_findings": list, "probable_findings": list, "possible_findings": list, "unknowns": list, "recommended_checks": list, "troubleshooting_steps": list, "safe_cli_commands": list, "next_actions": list},
     }
-    if action not in schemas:
-        return {"field": "$", "reason": "validation_failed_other_action"}
-    schema = schemas[action]
-    expected = set(schema)
-    actual = set(result)
-    missing = sorted(expected - actual)
+    schema = schemas.get(action)
+    if schema is None:
+        return {"field": "$", "reason": "unsupported_action"}
+    missing = sorted(set(schema) - set(result))
     if missing:
         return {"field": missing[0], "reason": "missing_required_field"}
-    extra = sorted(actual - expected)
+    extra = sorted(set(result) - set(schema))
     if extra:
         return {"field": extra[0], "reason": "unexpected_field"}
 
@@ -399,38 +397,64 @@ def describe_model_response_validation_failure(action, result):
         if expected_type is str and not _valid_text(value):
             reason = "empty_or_whitespace_text" if not value.strip() else "text_too_long"
             return {"field": field, "reason": reason}
-    if result["severity"] not in {'LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
-        return {"field": "severity", "reason": "invalid_enum"}
 
+    if "severity" in result:
+        allowed = RUNBOOK_SEVERITIES if action == "generate_runbook" else {"LOW", "MEDIUM", "HIGH", "CRITICAL", "Unknown", "Low", "Medium", "High", "Critical"}
+        if result["severity"] not in allowed:
+            return {"field": "severity", "reason": "invalid_enum"}
+
+    command_fields = {"aws_commands", "commands", "diagnostic_commands", "safe_cli_commands"}
     for field, value in result.items():
-        # Scalar fields were validated above; inspect only list-valued fields here.
-        if not isinstance(value, list):
-            continue
-        if field == "safe_cli_commands":
+        if isinstance(value, list):
             if len(value) > MAX_RESPONSE_LIST_ITEMS:
                 return {"field": field, "reason": "list_too_long"}
-            for index, item in enumerate(value):
-                if not isinstance(item, dict):
-                    return {"field": field, "reason": "command_item_wrong_type", "index": index, "observed_type": type(item).__name__}
-                if not _has_exact_keys(item, {'command', 'description', 'purpose', 'risk'}):
-                    return {"field": field, "reason": "command_item_keys_mismatch", "index": index}
-                if not _valid_text(item.get("command"), MAX_COMMAND_TEXT_LENGTH):
-                    return {"field": field, "reason": "command_text_invalid", "index": index}
-                if not is_read_only_aws_command(item["command"]):
-                    return {"field": field, "reason": "command_not_allowlisted_or_not_read_only", "index": index}
-                if not _valid_text(item.get("description")):
-                    return {"field": field, "reason": "command_description_invalid", "index": index}
-                if not _valid_text(item.get("purpose")):
-                    return {"field": field, "reason": "command_purpose_invalid", "index": index}
-                if item.get("risk") != "READ_ONLY":
-                    return {"field": field, "reason": "command_risk_not_read_only", "index": index}
-        else:
-            if len(value) > MAX_RESPONSE_LIST_ITEMS:
-                return {"field": field, "reason": "list_too_long"}
-            for index, item in enumerate(value):
-                if not _valid_text(item, MAX_COMMAND_TEXT_LENGTH):
-                    reason = "list_item_wrong_type_or_empty" if not isinstance(item, str) or not item.strip() else "list_item_too_long"
-                    return {"field": field, "reason": reason, "index": index}
+            if field in command_fields:
+                legacy = action in {"", "analyze_logs"}
+                for index, item in enumerate(value):
+                    if isinstance(item, str):
+                        if not legacy or not is_read_only_aws_command(item):
+                            return {"field": field, "reason": "command_not_allowlisted_or_not_read_only", "index": index}
+                    elif not isinstance(item, dict):
+                        return {"field": field, "reason": "command_item_wrong_type", "index": index, "observed_type": type(item).__name__}
+                    elif not _has_exact_keys(item, {"command", "description", "purpose", "risk"}):
+                        return {"field": field, "reason": "command_item_keys_mismatch", "index": index}
+                    elif not _valid_text(item.get("command"), MAX_COMMAND_TEXT_LENGTH):
+                        return {"field": field, "reason": "command_text_invalid", "index": index}
+                    elif not is_read_only_aws_command(item["command"]):
+                        return {"field": field, "reason": "command_not_allowlisted_or_not_read_only", "index": index}
+                    elif not _valid_text(item.get("description")):
+                        return {"field": field, "reason": "command_description_invalid", "index": index}
+                    elif not _valid_text(item.get("purpose")):
+                        return {"field": field, "reason": "command_purpose_invalid", "index": index}
+                    elif item.get("risk") != "READ_ONLY":
+                        return {"field": field, "reason": "command_risk_not_read_only", "index": index}
+            elif field == "evidence" and action == "analyze_logs":
+                for index, item in enumerate(value):
+                    if not _has_exact_keys(item, {"quote", "significance"}) or not _valid_text(item.get("quote"), MAX_COMMAND_TEXT_LENGTH) or not _valid_text(item.get("significance")):
+                        return {"field": field, "reason": "evidence_item_invalid", "index": index}
+            else:
+                for index, item in enumerate(value):
+                    if not _valid_text(item, MAX_COMMAND_TEXT_LENGTH):
+                        reason = "list_item_wrong_type_or_empty" if not isinstance(item, str) or not item.strip() else "list_item_too_long"
+                        return {"field": field, "reason": reason, "index": index}
+
+    if action == "generate_incident_report":
+        nested = (("incident_overview", {"title", "service", "severity", "timestamp", "status"}),
+                  ("root_cause", {"confirmed", "probable", "unknown"}),
+                  ("remediation", {"immediate", "long_term"}))
+        for field, expected in nested:
+            if not _has_exact_keys(result[field], expected):
+                return {"field": field, "reason": "nested_keys_mismatch"}
+        overview = result["incident_overview"]
+        for key in ("title", "service", "severity", "timestamp", "status"):
+            if not _valid_text(overview.get(key)):
+                return {"field": "incident_overview", "reason": "nested_value_invalid"}
+        if overview["severity"] not in RUNBOOK_SEVERITIES:
+            return {"field": "incident_overview.severity", "reason": "invalid_enum"}
+        for field, keys in (("root_cause", ("confirmed", "probable", "unknown")), ("remediation", ("immediate", "long_term"))):
+            for key in keys:
+                if not _valid_string_list(result[field].get(key)):
+                    return {"field": field + "." + key, "reason": "nested_list_invalid"}
     return None
 
 def validate_model_response(action, result):
