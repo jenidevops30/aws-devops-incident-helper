@@ -160,7 +160,7 @@ jobs:
               "source_commit_sha": os.environ["GITHUB_SHA"],
               "workflow_run_id": os.environ["GITHUB_RUN_ID"],
           }
-          Path("deployment-manifest.json").write_text(json.dumps(manifest, indent=2) + "\\n")
+          Path("deployment-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
 
       - name: Upload deployment manifest for protected deployment workflow
