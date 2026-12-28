@@ -1,10 +1,10 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: Dedicated GitHub Actions OIDC role for controlled deployment of the incident-helper Lambda.
 Parameters:
-  GitHubRepository:
+  GitHubOIDCSubject:
     Type: String
-    Default: "jenidevops30/aws-devops-incident-helper"
-    Description: GitHub owner/repository allowed to assume the deployment role.
+    Default: "repo:jenidevops30@165015058/aws-devops-incident-helper@1367443958:ref:refs/heads/main"
+    Description: Exact GitHub OIDC subject claim allowed to assume the deployment role.
   LambdaFunctionName:
     Type: String
     Default: "aws-devops-incident-helper"
@@ -35,7 +35,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepository}:ref:refs/heads/main"
+                token.actions.githubusercontent.com:sub: !Ref GitHubOIDCSubject
       Policies:
         - PolicyName: DeployIncidentHelperLambdaOnly
           PolicyDocument:
