@@ -324,6 +324,73 @@ def describe_response_shape(result):
     return shape
 
 
+
+def describe_model_response_validation_failure(action, result):
+    """Return safe validation metadata only; never include model values or evidence."""
+    if not isinstance(result, dict):
+        return {"field": "$", "reason": "wrong_top_level_type", "observed_type": type(result).__name__}
+
+    schemas = {
+        'generate_incident_correlation': {
+            'summary': str, 'severity': str, 'evidence_relationships': list,
+            'confirmed_findings': list, 'probable_findings': list, 'possible_findings': list,
+            'unknowns': list, 'recommended_checks': list, 'troubleshooting_steps': list,
+            'safe_cli_commands': list, 'next_actions': list
+        }
+    }
+    if action not in schemas:
+        return {"field": "$", "reason": "validation_failed_other_action"}
+    schema = schemas[action]
+    expected = set(schema)
+    actual = set(result)
+    missing = sorted(expected - actual)
+    if missing:
+        return {"field": missing[0], "reason": "missing_required_field"}
+    extra = sorted(actual - expected)
+    if extra:
+        return {"field": extra[0], "reason": "unexpected_field"}
+
+    for field, expected_type in schema.items():
+        value = result[field]
+        if not isinstance(value, expected_type):
+            return {"field": field, "reason": "wrong_type", "observed_type": type(value).__name__}
+        if expected_type is str and not _valid_text(value):
+            reason = "empty_or_whitespace_text" if not value.strip() else "text_too_long"
+            return {"field": field, "reason": reason}
+    if result["severity"] not in {'LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Unknown', 'Low', 'Medium', 'High', 'Critical'}:
+        return {"field": "severity", "reason": "invalid_enum"}
+
+    for field, value in result.items():
+        # Scalar fields were validated above; inspect only list-valued fields here.
+        if not isinstance(value, list):
+            continue
+        if field == "safe_cli_commands":
+            if len(value) > MAX_RESPONSE_LIST_ITEMS:
+                return {"field": field, "reason": "list_too_long"}
+            for index, item in enumerate(value):
+                if not isinstance(item, dict):
+                    return {"field": field, "reason": "command_item_wrong_type", "index": index, "observed_type": type(item).__name__}
+                if not _has_exact_keys(item, {'command', 'description', 'purpose', 'risk'}):
+                    return {"field": field, "reason": "command_item_keys_mismatch", "index": index}
+                if not _valid_text(item.get("command"), MAX_COMMAND_TEXT_LENGTH):
+                    return {"field": field, "reason": "command_text_invalid", "index": index}
+                if not is_read_only_aws_command(item["command"]):
+                    return {"field": field, "reason": "command_not_allowlisted_or_not_read_only", "index": index}
+                if not _valid_text(item.get("description")):
+                    return {"field": field, "reason": "command_description_invalid", "index": index}
+                if not _valid_text(item.get("purpose")):
+                    return {"field": field, "reason": "command_purpose_invalid", "index": index}
+                if item.get("risk") != "READ_ONLY":
+                    return {"field": field, "reason": "command_risk_not_read_only", "index": index}
+        else:
+            if len(value) > MAX_RESPONSE_LIST_ITEMS:
+                return {"field": field, "reason": "list_too_long"}
+            for index, item in enumerate(value):
+                if not _valid_text(item, MAX_COMMAND_TEXT_LENGTH):
+                    reason = "list_item_wrong_type_or_empty" if not isinstance(item, str) or not item.strip() else "list_item_too_long"
+                    return {"field": field, "reason": reason, "index": index}
+    return None
+
 def validate_model_response(action, result):
     """Validate top-level and nested model output before returning it to the client."""
     if not isinstance(result, dict):
@@ -505,7 +572,8 @@ def lambda_handler(event, context):
             print(json.dumps({
                 "event": "model_response_schema_validation_failed",
                 "action": action or "incident",
-                "response_shape": describe_response_shape(result)
+                "response_shape": describe_response_shape(result),
+                "validation_failure": describe_model_response_validation_failure(action, result)
             }))
             return response(502, {'error': 'The analysis service returned an invalid response. Please retry.'})
 

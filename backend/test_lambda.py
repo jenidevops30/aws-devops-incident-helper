@@ -900,5 +900,112 @@ class TestLambdaBackend(unittest.TestCase):
         self.assertEqual(result["statusCode"], 502)
         self.assertIn("confirmed findings", json.loads(result["body"])["error"])
 
+
+    def test_correlation_validation_diagnostics_identify_exact_field_and_rule(self):
+        valid = {
+            "summary": "A reported issue requires investigation.",
+            "severity": "HIGH",
+            "evidence_relationships": [],
+            "confirmed_findings": [],
+            "probable_findings": [],
+            "possible_findings": [],
+            "unknowns": [],
+            "recommended_checks": [],
+            "troubleshooting_steps": [],
+            "safe_cli_commands": [{
+                "command": "aws ec2 describe-instances --region ap-south-1",
+                "description": "Inspect instance state",
+                "purpose": "Collect read-only instance evidence",
+                "risk": "READ_ONLY"
+            }],
+            "next_actions": []
+        }
+        self.assertIsNone(lambda_function.describe_model_response_validation_failure("generate_incident_correlation", valid))
+
+        invalid = dict(valid)
+        invalid["severity"] = "URGENT"
+        self.assertEqual(
+            lambda_function.describe_model_response_validation_failure("generate_incident_correlation", invalid),
+            {"field": "severity", "reason": "invalid_enum"}
+        )
+
+        invalid = dict(valid)
+        invalid["safe_cli_commands"] = [{
+            "command": "aws ec2 stop-instances --instance-ids SECRET_DO_NOT_LOG",
+            "description": "Private command text",
+            "purpose": "Sensitive purpose text",
+            "risk": "READ_ONLY"
+        }]
+        diagnostic = lambda_function.describe_model_response_validation_failure("generate_incident_correlation", invalid)
+        self.assertEqual(diagnostic, {
+            "field": "safe_cli_commands",
+            "reason": "command_not_allowlisted_or_not_read_only",
+            "index": 0
+        })
+        serialized = json.dumps(diagnostic)
+        self.assertNotIn("SECRET_DO_NOT_LOG", serialized)
+        self.assertNotIn("Private command text", serialized)
+        self.assertNotIn("Sensitive purpose text", serialized)
+
+    def test_correlation_validation_diagnostics_cover_nested_command_contract(self):
+        base = {
+            "summary": "Review supplied evidence.",
+            "severity": "MEDIUM",
+            "evidence_relationships": [],
+            "confirmed_findings": [],
+            "probable_findings": [],
+            "possible_findings": [],
+            "unknowns": [],
+            "recommended_checks": [],
+            "troubleshooting_steps": [],
+            "safe_cli_commands": [],
+            "next_actions": []
+        }
+        cases = [
+            ([{"command": "aws ec2 describe-instances --region ap-south-1", "description": "Inspect", "purpose": "Review"}],
+             "command_item_keys_mismatch"),
+            ([{"command": "aws ec2 describe-instances --region ap-south-1", "description": "Inspect", "purpose": "Review", "risk": "MUTATING"}],
+             "command_risk_not_read_only"),
+            ([{"command": "aws ec2 stop-instances --instance-ids hidden", "description": "Inspect", "purpose": "Review", "risk": "READ_ONLY"}],
+             "command_not_allowlisted_or_not_read_only")
+        ]
+        for commands, expected_reason in cases:
+            with self.subTest(reason=expected_reason):
+                invalid = dict(base)
+                invalid["safe_cli_commands"] = commands
+                diagnostic = lambda_function.describe_model_response_validation_failure(
+                    "generate_incident_correlation", invalid
+                )
+                self.assertEqual(diagnostic["field"], "safe_cli_commands")
+                self.assertEqual(diagnostic["reason"], expected_reason)
+                self.assertEqual(diagnostic["index"], 0)
+
+    def test_correlation_validation_diagnostics_cover_top_level_and_list_failures(self):
+        base = {
+            "summary": "Review supplied evidence.",
+            "severity": "MEDIUM",
+            "evidence_relationships": [],
+            "confirmed_findings": [],
+            "probable_findings": [],
+            "possible_findings": [],
+            "unknowns": [],
+            "recommended_checks": [],
+            "troubleshooting_steps": [],
+            "safe_cli_commands": [],
+            "next_actions": []
+        }
+        missing = dict(base)
+        del missing["summary"]
+        self.assertEqual(
+            lambda_function.describe_model_response_validation_failure("generate_incident_correlation", missing),
+            {"field": "summary", "reason": "missing_required_field"}
+        )
+        invalid_list = dict(base)
+        invalid_list["unknowns"] = [" "]
+        self.assertEqual(
+            lambda_function.describe_model_response_validation_failure("generate_incident_correlation", invalid_list),
+            {"field": "unknowns", "reason": "list_item_wrong_type_or_empty", "index": 0}
+        )
+
 if __name__ == "__main__":
     unittest.main()
