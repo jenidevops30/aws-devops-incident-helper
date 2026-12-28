@@ -5,11 +5,9 @@
 The production source log group has been explicitly confirmed:
 `/aws/lambda/aws-devops-incident-helper`.
 
-The production collector infrastructure is defined in
-`infra/evidence-collector-production.yaml`. This phase is not deployed and
-is not operationally complete. The existing correlation Lambda must be
-validated and configured to use the production secret before production
-evidence can be accepted.
+The production collector and dedicated production verifier infrastructure are defined in
+`infra/evidence-collector-production.yaml`. These resources are not deployed and
+production evidence is not yet operationally accepted.
 
 ## Confirmed production inputs
 
@@ -33,7 +31,7 @@ explicit approval.
 - Removed the CloudWatch dashboard resource to avoid a recurring dashboard charge.
 - Removed the policy attachment to `aws-devops-incident-helper-lambda-role`.
 - The production collector retains its own execution role and exact log-group allowlist.
-- Production verifier access is intentionally not granted yet; a dedicated production verifier role/function and its scoped secret policy remain a deployment prerequisite.
+- Added a dedicated production verifier Lambda and execution role. The verifier role can read only the production attestation secret and invoke only the configured Bedrock model ARN.
 - These are repository-template changes only. No AWS resources were created or modified by this phase.
 
 
@@ -47,12 +45,11 @@ The production stack is separate from the non-production stack. It creates:
 
 The template deliberately does not grant the existing correlation Lambda role
 access to the production secret. This avoids coupling production permissions to
-the shared/non-production verifier role. A separate production verifier role
-and execution path must be provisioned and tested before production evidence
-can be accepted. Do not copy the non-production secret or its ARN into production.
+the shared/non-production verifier role. A separate production verifier role and Lambda alias are now defined in the template. The caller/routing path and end-to-end signed-evidence acceptance tests remain prerequisites before production evidence can be accepted. Do not copy the non-production secret or its ARN into production.
 
 ## Remaining pre-deployment inputs
 
+- Exact Bedrock model/inference-profile IAM ARN, supplied through the protected GitHub variable `PRODUCTION_BEDROCK_MODEL_ARN`.
 - Optional SNS topic ARN for alarm notifications.
 - Confirmation of production AWS budget / spend approval.
 - Dedicated GitHub Actions OIDC role with required CloudFormation, SAM,
@@ -88,12 +85,9 @@ resources. Verify that the approved log group name and ARN match exactly.
 4. Deploy the production stack using the confirmed parameters above.
 5. Read the output `ProductionAttestationSecretArn`; never retrieve or print
    the secret value.
-6. Configure the production correlation Lambda with that secret ARN and grant
-   only `secretsmanager:GetSecretValue` on that exact ARN.
-7. Publish the correlation Lambda version and move its `production` alias only
-   after its package and configuration are verified.
-8. Invoke the collector alias from an IAM-authorized caller. Keep application
-   traffic disabled while testing.
+6. Verify the dedicated production verifier role can read only the production secret and invoke only the configured Bedrock model ARN.
+7. Verify the production verifier alias and environment configuration.
+8. Define and test an IAM-authorized caller/routing path from collected signed evidence to the verifier. Keep application traffic disabled while testing.
 9. Verify valid signed evidence is accepted, modified evidence is rejected,
    modified timestamps are rejected, and unapproved log groups are rejected.
 10. Enable the production caller only after all smoke tests and alarms pass.
@@ -134,9 +128,11 @@ production verifier alias and deployment configuration.
   confirms the production stack does not yet exist.
 - [ ] Production HMAC secret is distinct from non-production.
 - [ ] Collector IAM policy permits only the approved log group and production secret.
-- [ ] Production correlation verifier reads the production secret.
+- [x] Dedicated production verifier Lambda and isolated execution role defined in the template.
+- [ ] Production verifier reads the production secret successfully in an integration test.
+- [ ] Production verifier Bedrock access is validated against the exact approved model ARN.
 - [ ] Collector and correlation production aliases point to verified versions.
-  Live inspection confirms the correlation function currently has no aliases.
+  The existing shared correlation function remains unchanged; the new production verifier alias is defined in the template but is not deployed.
 - [ ] Dedicated production OIDC role exists and is least-privilege. Live IAM
   inspection confirms `aws-devops-incident-helper-production-deployer` is absent.
 - [ ] GitHub production environment approval gate is configured and verified.
@@ -145,5 +141,5 @@ production verifier alias and deployment configuration.
 - [ ] Valid evidence accepted; tampered evidence and unapproved groups rejected.
 - [ ] Production traffic enabled only after all preceding checks pass.
 
-Until every required acceptance item is evidenced, Phase 3.9.22 remains
+Until every required acceptance item is evidenced, production remains
 production-readiness work rather than a completed production rollout.
