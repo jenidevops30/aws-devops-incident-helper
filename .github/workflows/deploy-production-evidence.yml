@@ -28,7 +28,6 @@ env:
   STACK_NAME: aws-devops-incident-helper-evidence-production
   APPROVED_LOG_GROUP: /aws/lambda/aws-devops-incident-helper
   APPROVED_LOG_GROUP_ARN: arn:aws:logs:ap-south-1:390151765180:log-group:/aws/lambda/aws-devops-incident-helper:*
-  CORRELATION_ROLE: aws-devops-incident-helper-lambda-role
 
 jobs:
   production:
@@ -70,6 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "${{ vars.PRODUCTION_ARTIFACT_BUCKET }}"
+          test -n "${{ vars.PRODUCTION_BEDROCK_MODEL_ARN }}"
           sam validate --lint --template-file infra/evidence-collector-production.yaml
           sam build --template-file infra/evidence-collector-production.yaml
           aws cloudformation package \
@@ -93,7 +93,7 @@ jobs:
             --parameters \
               ParameterKey=AllowedLogGroupNames,ParameterValue="$APPROVED_LOG_GROUP" \
               ParameterKey=AllowedLogGroupArns,ParameterValue="$APPROVED_LOG_GROUP_ARN" \
-              ParameterKey=CorrelationVerifierRoleName,ParameterValue="$CORRELATION_ROLE" \
+              ParameterKey=BedrockModelArn,ParameterValue="${{ vars.PRODUCTION_BEDROCK_MODEL_ARN }}" \
               ParameterKey=LogRetentionDays,ParameterValue=30
 
           if ! aws cloudformation wait change-set-create-complete \
@@ -165,5 +165,5 @@ jobs:
         if: inputs.operation == 'execute-change-set'
         run: |
           set -euo pipefail
-          FUNCTION_NAME="$STACK_NAME-evidence-collector"
-          aws lambda get-alias --function-name "$FUNCTION_NAME" --name production
+          aws lambda get-alias --function-name "$STACK_NAME-evidence-collector" --name production
+          aws lambda get-alias --function-name "$STACK_NAME-verifier" --name production
