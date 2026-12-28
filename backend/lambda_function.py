@@ -361,6 +361,9 @@ def describe_model_response_validation_failure(action, result):
         return {"field": "severity", "reason": "invalid_enum"}
 
     for field, value in result.items():
+        # Scalar fields were validated above; inspect only list-valued fields here.
+        if not isinstance(value, list):
+            continue
         if field == "safe_cli_commands":
             if len(value) > MAX_RESPONSE_LIST_ITEMS:
                 return {"field": field, "reason": "list_too_long"}
