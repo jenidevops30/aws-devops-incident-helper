@@ -137,7 +137,7 @@ class TestPhase3918WorkflowSafety(unittest.TestCase):
 
         self.assertLess(rollback_definition, trap_installation)
         self.assertLess(trap_installation, primary_update)
-        self.assertIn("deployment_started=true", self.workflow[trap_installation:primary_update])
+        self.assertIn("deployment_update_attempted=true", self.workflow[trap_installation:primary_update])
 
     def test_smoke_test_requires_no_function_error_and_http_200(self):
         self.assertIn('[[ -z "$function_error" && "$response_status" == "200" ]]', self.workflow)
