@@ -1,0 +1,153 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Cognito User Pool and API Gateway HTTP API JWT authorizer for the incident-helper Lambda in ap-south-1.
+
+Parameters:
+  ApiFunctionArn:
+    Type: String
+    Description: ARN of the incident-helper Lambda (or alias) invoked by the authenticated HTTP API.
+  AllowedCorsOrigin:
+    Type: String
+    Description: Exact allowed browser origin (for example https://app.example.com).
+  CallbackUrl:
+    Type: String
+    Default: "http://localhost:5173/"
+    Description: Exact OAuth callback URL for the Cognito app client.
+  LogoutUrl:
+    Type: String
+    Default: "http://localhost:5173/"
+    Description: Exact OAuth logout URL for the Cognito app client.
+  AuthorizedGroupName:
+    Type: String
+    Default: "devops-prod"
+    Description: Cognito group allowed to invoke the production diagnostic API.
+  StageName:
+    Type: String
+    Default: "prod"
+    Description: API Gateway HTTP API stage name.
+
+Resources:
+  IncidentHelperUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${AWS::StackName}-users"
+      AutoVerifiedAttributes:
+        - email
+      UsernameAttributes:
+        - email
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          RequireUppercase: true
+      MfaConfiguration: "OFF"
+
+  IncidentHelperProdGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: !Ref AuthorizedGroupName
+      UserPoolId: !Ref IncidentHelperUserPool
+      Description: Authorized operators for the production incident-helper API.
+
+  IncidentHelperUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "${AWS::StackName}-spa-client"
+      UserPoolId: !Ref IncidentHelperUserPool
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+        - profile
+      SupportedIdentityProviders:
+        - COGNITO
+      CallbackURLs:
+        - !Ref CallbackUrl
+      LogoutURLs:
+        - !Ref LogoutUrl
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+
+  IncidentHelperHttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${AWS::StackName}-api"
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedCorsOrigin
+        AllowMethods:
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+        MaxAge: 300
+
+  CognitoJwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref IncidentHelperHttpApi
+      AuthorizerType: JWT
+      IdentitySource:
+        - "$request.header.Authorization"
+      Name: !Sub "${AWS::StackName}-cognito-jwt"
+      JwtConfiguration:
+        Audience:
+          - !Ref IncidentHelperUserPoolClient
+        Issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${IncidentHelperUserPool}"
+
+  IncidentHelperIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref IncidentHelperHttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Ref ApiFunctionArn
+      PayloadFormatVersion: "2.0"
+
+  AnalyzePostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref IncidentHelperHttpApi
+      RouteKey: "POST /analyze"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref CognitoJwtAuthorizer
+      Target: !Sub "integrations/${IncidentHelperIntegration}"
+
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref IncidentHelperHttpApi
+      StageName: !Ref StageName
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+
+  InvokeLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunctionArn
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${IncidentHelperHttpApi}/${StageName}/POST/analyze"
+
+Outputs:
+  UserPoolId:
+    Value: !Ref IncidentHelperUserPool
+  UserPoolClientId:
+    Value: !Ref IncidentHelperUserPoolClient
+  JwtIssuerUrl:
+    Value: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${IncidentHelperUserPool}"
+  ApiEndpoint:
+    Value: !Sub "https://${IncidentHelperHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/analyze"
+  AuthorizedGroupName:
+    Value: !Ref AuthorizedGroupName

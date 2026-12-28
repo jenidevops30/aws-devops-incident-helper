@@ -42,7 +42,7 @@ jobs:
 
       - name: Lint evidence collector infrastructure
         run: |
-          cfn-lint infra/evidence-collector.yaml infra/evidence-collector-production.yaml infra/lambda-deployment-role.yaml
+          cfn-lint infra/evidence-collector.yaml infra/evidence-collector-production.yaml infra/lambda-deployment-role.yaml infra/production-evidence-deploy-role.yaml infra/api-cognito-jwt-auth.yaml
 
       - name: Install AWS SAM CLI
         uses: aws-actions/setup-sam@v2

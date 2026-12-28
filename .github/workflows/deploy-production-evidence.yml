@@ -69,6 +69,7 @@ jobs:
         env:
           PRODUCTION_ARTIFACT_BUCKET: ${{ vars.PRODUCTION_ARTIFACT_BUCKET }}
           PRODUCTION_BEDROCK_MODEL_ARN: ${{ vars.PRODUCTION_BEDROCK_MODEL_ARN }}
+          PRODUCTION_ALARM_TOPIC_ARN: ${{ vars.PRODUCTION_ALARM_TOPIC_ARN }}
         run: |
           set -euo pipefail
           test -n "$PRODUCTION_ARTIFACT_BUCKET"
@@ -88,17 +89,22 @@ jobs:
             CHANGE_SET_TYPE=CREATE
           fi
           CHANGE_SET_NAME="phase-3-9-22-${GITHUB_RUN_ID}"
+          PARAMS=(
+            "ParameterKey=AllowedLogGroupNames,ParameterValue=$APPROVED_LOG_GROUP"
+            "ParameterKey=AllowedLogGroupArns,ParameterValue=$APPROVED_LOG_GROUP_ARN"
+            "ParameterKey=BedrockModelArn,ParameterValue=$PRODUCTION_BEDROCK_MODEL_ARN"
+            "ParameterKey=LogRetentionDays,ParameterValue=30"
+          )
+          if [[ -n "${PRODUCTION_ALARM_TOPIC_ARN:-}" ]]; then
+            PARAMS+=("ParameterKey=AlarmNotificationTopicArn,ParameterValue=$PRODUCTION_ALARM_TOPIC_ARN")
+          fi
           aws cloudformation create-change-set \
             --stack-name "$STACK_NAME" \
             --change-set-name "$CHANGE_SET_NAME" \
             --change-set-type "$CHANGE_SET_TYPE" \
             --template-body file:///tmp/production-packaged.yaml \
             --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
-            --parameters \
-              ParameterKey=AllowedLogGroupNames,ParameterValue="$APPROVED_LOG_GROUP" \
-              ParameterKey=AllowedLogGroupArns,ParameterValue="$APPROVED_LOG_GROUP_ARN" \
-              ParameterKey=BedrockModelArn,ParameterValue="$PRODUCTION_BEDROCK_MODEL_ARN" \
-              ParameterKey=LogRetentionDays,ParameterValue=30
+            --parameters "${PARAMS[@]}"
 
           if ! aws cloudformation wait change-set-create-complete \
             --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME"; then
