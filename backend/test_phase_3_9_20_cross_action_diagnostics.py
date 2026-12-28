@@ -35,6 +35,7 @@ class TestCrossActionDiagnosticConsistency(unittest.TestCase):
             ("generate_incident_report", {
                 "action": "generate_incident_report",
                 "title": "Synthetic Lambda timeout",
+                "severity": "Unknown",
                 "description": "Synthetic timeout description.",
             }, "generate_incident_report"),
             ("generate_incident_correlation", {
@@ -78,11 +79,19 @@ class TestCrossActionDiagnosticConsistency(unittest.TestCase):
                 self.assertEqual(len(diagnostic_events), 1)
                 diagnostic = json.loads(diagnostic_events[0])
                 self.assertEqual(diagnostic["action"], log_action)
+                expected_missing_fields = {
+                    "": "aws_commands",
+                    "analyze_logs": "aws_commands",
+                    "generate_cli": "commands",
+                    "generate_runbook": "diagnostic_commands",
+                    "generate_incident_report": "diagnostic_commands",
+                    "generate_incident_correlation": "confirmed_findings",
+                }
                 self.assertEqual(
                     diagnostic["validation_failure"],
                     {
-                        "field": "unexpected_model_field",
-                        "reason": "unexpected_field",
+                        "field": expected_missing_fields[action],
+                        "reason": "missing_required_field",
                     },
                 )
                 self.assertEqual(
