@@ -89,11 +89,32 @@ jobs:
             --s3-prefix phase-3-9-22 \
             --output-template-file /tmp/production-packaged.yaml
 
-          if aws cloudformation describe-stacks --stack-name "$STACK_NAME" >/dev/null 2>&1; then
-            CHANGE_SET_TYPE=UPDATE
-          else
+          # A CREATE change set leaves a placeholder stack in REVIEW_IN_PROGRESS.
+          # That state is not an executable stack and must still use ChangeSetType=CREATE.
+          # Fail closed for every other unexpected DescribeStacks error/status.
+          STACK_STATUS=""
+          if STACK_STATUS="$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query 'Stacks[0].StackStatus' --output text 2>/tmp/describe-stacks.err)"; then
+            case "$STACK_STATUS" in
+              REVIEW_IN_PROGRESS)
+                CHANGE_SET_TYPE=CREATE
+                ;;
+              CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE)
+                CHANGE_SET_TYPE=UPDATE
+                ;;
+              *)
+                echo "Refusing change-set creation for unexpected stack status: $STACK_STATUS" >&2
+                exit 1
+                ;;
+            esac
+          elif grep -q 'does not exist' /tmp/describe-stacks.err; then
             CHANGE_SET_TYPE=CREATE
+          else
+            cat /tmp/describe-stacks.err >&2
+            exit 1
           fi
+          echo "CloudFormation stack status: ${STACK_STATUS:-ABSENT}; change-set type: $CHANGE_SET_TYPE"
           CHANGE_SET_NAME="phase-3-9-22-${GITHUB_RUN_ID}"
           PARAMS=(
             "ParameterKey=AllowedLogGroupNames,ParameterValue=$APPROVED_LOG_GROUP"
@@ -165,15 +186,31 @@ jobs:
           CHANGE_SET_NAME: ${{ inputs.change_set_name }}
         run: |
           set -euo pipefail
-          CHANGE_SET_TYPE="$(aws cloudformation describe-change-set \
+          aws cloudformation describe-change-set \
             --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME" \
-            --query ChangeSetType --output text)"
+            --output json > /tmp/execute-change-set.json
+          CHANGE_SET_TYPE="$(python - <<'PY'
+          import json
+          with open("/tmp/execute-change-set.json", encoding="utf-8") as f:
+              change = json.load(f)
+          if change.get("Status") != "CREATE_COMPLETE" or change.get("ExecutionStatus") != "AVAILABLE":
+              raise SystemExit("Refusing execution: change set is not CREATE_COMPLETE and AVAILABLE")
+          change_type = change.get("ChangeSetType")
+          if change_type not in {"CREATE", "UPDATE"}:
+              raise SystemExit(f"Refusing execution: unsupported ChangeSetType {change_type!r}")
+          print(change_type)
+          PY
+          )"
+          echo "Executing reviewed $CHANGE_SET_TYPE change set: $CHANGE_SET_NAME"
           aws cloudformation execute-change-set \
             --stack-name "$STACK_NAME" --change-set-name "$CHANGE_SET_NAME"
           if [[ "$CHANGE_SET_TYPE" == "CREATE" ]]; then
             aws cloudformation wait stack-create-complete --stack-name "$STACK_NAME"
-          else
+          elif [[ "$CHANGE_SET_TYPE" == "UPDATE" ]]; then
             aws cloudformation wait stack-update-complete --stack-name "$STACK_NAME"
+          else
+            echo "Refusing unsupported change-set type: $CHANGE_SET_TYPE" >&2
+            exit 1
           fi
           aws cloudformation describe-stacks --stack-name "$STACK_NAME" --output json
 
