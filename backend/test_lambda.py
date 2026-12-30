@@ -16,6 +16,12 @@ import lambda_function
 class TestLambdaBackend(unittest.TestCase):
 
     def setUp(self):
+        # These legacy handler tests intentionally exercise business logic without API auth.
+        # Production/API-facing deployments must set an explicit auth mode.
+        auth_mode_patch = patch.dict(os.environ, {"API_AUTH_MODE": "none"}, clear=False)
+        auth_mode_patch.start()
+        self.addCleanup(auth_mode_patch.stop)
+
         self.mock_incident_analysis = {
             "severity": "HIGH",
             "summary": "Lambda function execution timed out.",
