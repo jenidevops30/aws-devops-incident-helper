@@ -121,6 +121,16 @@ class TestPhase3919ApiAuth(unittest.TestCase):
         self.assertEqual(res["statusCode"], 200)
         self.assertNotIn("Access-Control-Allow-Origin", res["headers"])
 
+    def test_missing_auth_mode_fails_closed(self):
+        with patch.dict(os.environ, {}, clear=True):
+            res = lambda_function.lambda_handler(self._incident_event(), None)
+        self.assertEqual(res["statusCode"], 503)
+
+    def test_empty_auth_mode_fails_closed(self):
+        with patch.dict(os.environ, {"API_AUTH_MODE": ""}, clear=False):
+            res = lambda_function.lambda_handler(self._incident_event(), None)
+        self.assertEqual(res["statusCode"], 503)
+
     def test_unknown_auth_mode_fails_closed(self):
         with patch.dict(os.environ, {"API_AUTH_MODE": "magic"}, clear=False):
             res = lambda_function.lambda_handler(self._incident_event(), None)

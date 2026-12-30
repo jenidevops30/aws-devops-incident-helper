@@ -78,7 +78,7 @@ def authorize_request(event):
     Returns None when authorized, or (status_code, error_message) when denied.
     Unknown API_AUTH_MODE values fail closed with 503.
     """
-    mode = os.environ.get("API_AUTH_MODE", "none").strip().lower() or "none"
+    mode = os.environ.get("API_AUTH_MODE", "misconfigured").strip().lower()
     if mode == "none":
         return None
     if mode not in SUPPORTED_AUTH_MODES:
