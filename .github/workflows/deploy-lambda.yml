@@ -81,6 +81,7 @@ jobs:
           DEPLOY_BUCKET: aws-devops-incident-helper-deploy-390151765180-ap-south-1
           DEPLOY_KEY: phase-3-9-16/lambda_function.zip
           FUNCTION_NAME: aws-devops-incident-helper
+          API_SMOKE_TEST_JWT: ${{ secrets.API_SMOKE_TEST_JWT }}
         run: |
           set -Eeuo pipefail
           [[ -n "$ARTIFACT_VERSION_ID" ]] || { echo "S3 VersionId is required." >&2; exit 1; }
@@ -201,6 +202,14 @@ jobs:
           function_error="$(python -c 'import json; print(json.load(open("/tmp/lambda-invoke-metadata.json")).get("FunctionError", ""))')"
           response_status="$(python -c 'import json; print(json.load(open("/tmp/lambda-smoke-response.json")).get("statusCode", ""))')"
           [[ -z "$function_error" && "$response_status" == "200" ]] || { echo "Lambda OPTIONS smoke test failed: FunctionError=$function_error statusCode=$response_status" >&2; exit 1; }
+
+          # Verify both rejection without JWT and success with a real Cognito token.
+          : "${API_SMOKE_TEST_JWT:?Set production environment secret API_SMOKE_TEST_JWT before deployment}"
+          api_endpoint="https://8s5f4an7kb.execute-api.ap-south-1.amazonaws.com/analyze"
+          unauth_status="$(curl --silent --show-error --output /tmp/unauth.json --write-out '%{http_code}' --request POST "$api_endpoint" --header 'Content-Type: application/json' --data '{"incident":"REV-01 unauthenticated smoke test"}')"
+          [[ "$unauth_status" == "401" || "$unauth_status" == "403" ]] || { echo "Unauthenticated POST was not rejected: HTTP $unauth_status" >&2; exit 1; }
+          auth_status="$(curl --silent --show-error --output /tmp/auth.json --write-out '%{http_code}' --request POST "$api_endpoint" --header "Authorization: Bearer $API_SMOKE_TEST_JWT" --header 'Content-Type: application/json' --data '{"incident":"REV-01 authenticated smoke test"}')"
+          [[ "$auth_status" =~ ^2[0-9][0-9]$ ]] || { echo "Authenticated POST failed: HTTP $auth_status" >&2; cat /tmp/auth.json >&2; exit 1; }
 
           deployment_verified=true
           trap - EXIT
